@@ -1,3 +1,4 @@
+
 {
   "manifest_version": 3,
   "name": "WikiTree Bulk Sourcer",
@@ -13,32 +14,14 @@
     "https://www.wikitree.com/*",
     "https://www.familysearch.org/*",
     "https://www.ancestry.com/*",
-    "https://www.ancestry.co.uk/*"
+    "https://www.ancestry.co.uk/*",
+    "https://api.wikitree.com/*"
   ],
   "action": {
-    "default_popup": "popup/popup.html",
-    "default_icon": {
-      "16": "icons/icon16.png",
-      "48": "icons/icon48.png",
-      "128": "icons/icon128.png"
-    }
+    "default_popup": "popup/popup.html"
   },
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
-  },
-  "content_scripts": [
-    {
-      "matches": ["https://www.familysearch.org/*"],
-      "js": ["content/familysearch-extractor.js"]
-    },
-    {
-      "matches": ["https://www.ancestry.com/*", "https://www.ancestry.co.uk/*"],
-      "js": ["content/ancestry-extractor.js"]
-    },
-    {
-      "matches": ["https://www.wikitree.com/*"],
-      "js": ["content/wikitree-injector.js"]
-    }
-  ]
+  }
 }

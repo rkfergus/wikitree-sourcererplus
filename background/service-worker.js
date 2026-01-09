@@ -1,3 +1,4 @@
+
 // Main orchestration logic
 class BulkSourcerController {
   constructor() {
@@ -7,7 +8,10 @@ class BulkSourcerController {
 
   setupMessageHandlers() {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      this.handleMessage(message, sender).then(sendResponse);
+      this.handleMessage(message, sender).then(sendResponse).catch(err => {
+        console.error('Message handler error:', err);
+        sendResponse({ error: err.message });
+      });
       return true; // Keep channel open for async response
     });
   }
@@ -15,7 +19,12 @@ class BulkSourcerController {
   async handleMessage(message, sender) {
     switch (message.action) {
       case 'extractHousehold':
-        return this.extractHousehold(sender.tab.id);
+        // Get the active tab since sender.tab is undefined from popup
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!activeTab) {
+          throw new Error('No active tab found');
+        }
+        return this.extractHousehold(activeTab.id);
       
       case 'startBulkSession':
         return this.startBulkSession(message.data);
@@ -29,18 +38,40 @@ class BulkSourcerController {
       case 'getSessionState':
         return { session: this.currentSession };
       
+      case 'clearSession':
+        this.currentSession = null;
+        return { success: true };
+      
       default:
         console.warn('Unknown action:', message.action);
+        return { error: 'Unknown action' };
     }
   }
 
   async extractHousehold(tabId) {
-    // Inject and run extraction based on current site
-    const [result] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => window.bulkSourcerExtract?.() || null
-    });
-    return result?.result;
+    try {
+      // First, inject the extraction script if not already present
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content/extractor.js']
+      });
+      
+      // Then run the extraction
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          if (typeof window.bulkSourcerExtract === 'function') {
+            return window.bulkSourcerExtract();
+          }
+          return null;
+        }
+      });
+      
+      return result?.result;
+    } catch (err) {
+      console.error('Extraction error:', err);
+      throw new Error(`Failed to extract: ${err.message}`);
+    }
   }
 
   async startBulkSession(data) {
@@ -51,15 +82,16 @@ class BulkSourcerController {
       sourceUrl,
       sourceType,
       citation,
-      members: householdMembers.map(member => ({
+      members: householdMembers.map((member, index) => ({
         ...member,
+        id: member.id || `member-${index}`,
         wikitreeId: null,
-        matchStatus: 'pending', // pending, matched, manual, create_new
+        matchStatus: 'pending',
         matchConfidence: 0,
         citationApplied: false
       })),
       changeNote: this.generateChangeNote(sourceType, data),
-      status: 'matching' // matching, ready, applying, complete
+      status: 'matching'
     };
 
     // Auto-match profiles
@@ -77,15 +109,18 @@ class BulkSourcerController {
           member.wikitreeId = matches[0].id;
           member.matchStatus = 'matched';
           member.matchConfidence = matches[0].confidence;
+          member.possibleMatches = matches;
         } else if (matches.length > 0) {
           member.possibleMatches = matches;
           member.matchStatus = 'manual';
         } else {
           member.matchStatus = 'create_new';
+          member.possibleMatches = [];
         }
       } catch (err) {
         console.error('Match error for', member.name, err);
         member.matchStatus = 'manual';
+        member.possibleMatches = [];
       }
     }
     
@@ -93,14 +128,14 @@ class BulkSourcerController {
   }
 
   async searchWikiTreeProfile(person) {
-    // Use WikiTree API to search for matching profiles
     const searchParams = new URLSearchParams({
       action: 'searchPerson',
-      fields: 'Id,Name,BirthDate,DeathDate,BirthLocation',
+      fields: 'Id,Name,BirthDate,DeathDate,BirthLocation,FirstName,LastNameAtBirth,LastNameCurrent',
       FirstName: person.firstName || '',
       LastName: person.lastName || '',
-      BirthDate: person.birthYear || '',
-      limit: 10
+      BirthDate: person.birthYear ? String(person.birthYear) : '',
+      limit: '10',
+      format: 'json'
     });
 
     try {
@@ -109,9 +144,12 @@ class BulkSourcerController {
       );
       const data = await response.json();
       
-      return (data[0]?.matches || []).map(match => ({
+      // WikiTree API returns results in a specific format
+      const matches = data[0]?.matches || data.matches || [];
+      
+      return matches.map(match => ({
         id: match.Name,
-        displayName: `${match.FirstName} ${match.LastName}`,
+        displayName: `${match.FirstName || ''} ${match.LastNameAtBirth || match.LastNameCurrent || ''}`.trim(),
         birthDate: match.BirthDate,
         deathDate: match.DeathDate,
         birthLocation: match.BirthLocation,
@@ -127,7 +165,6 @@ class BulkSourcerController {
     let score = 0;
     let factors = 0;
 
-    // Name matching (fuzzy)
     if (person.firstName && match.FirstName) {
       factors++;
       if (this.fuzzyMatch(person.firstName, match.FirstName) > 0.8) {
@@ -135,18 +172,18 @@ class BulkSourcerController {
       }
     }
 
-    if (person.lastName && match.LastName) {
+    const matchLastName = match.LastNameAtBirth || match.LastNameCurrent || '';
+    if (person.lastName && matchLastName) {
       factors++;
-      if (this.fuzzyMatch(person.lastName, match.LastName) > 0.8) {
+      if (this.fuzzyMatch(person.lastName, matchLastName) > 0.8) {
         score += 1;
       }
     }
 
-    // Birth year matching
     if (person.birthYear && match.BirthDate) {
       factors++;
       const matchYear = match.BirthDate.split('-')[0];
-      if (Math.abs(parseInt(person.birthYear) - parseInt(matchYear)) <= 2) {
+      if (matchYear && Math.abs(parseInt(person.birthYear) - parseInt(matchYear)) <= 2) {
         score += 1;
       }
     }
@@ -155,14 +192,13 @@ class BulkSourcerController {
   }
 
   fuzzyMatch(str1, str2) {
-    // Simple Levenshtein-based similarity
-    const s1 = str1.toLowerCase();
-    const s2 = str2.toLowerCase();
+    const s1 = str1.toLowerCase().trim();
+    const s2 = str2.toLowerCase().trim();
     
     if (s1 === s2) return 1;
     if (s1.includes(s2) || s2.includes(s1)) return 0.9;
     
-    // Levenshtein distance
+    // Simple Levenshtein
     const matrix = [];
     for (let i = 0; i <= s1.length; i++) {
       matrix[i] = [i];
@@ -182,12 +218,13 @@ class BulkSourcerController {
     }
     
     const maxLen = Math.max(s1.length, s2.length);
-    return 1 - (matrix[s1.length][s2.length] / maxLen);
+    return maxLen > 0 ? 1 - (matrix[s1.length][s2.length] / maxLen) : 1;
   }
 
   generateChangeNote(sourceType, data) {
+    const year = data.censusYear || '';
     const templates = {
-      census: `Added ${data.censusYear || ''} Census source`,
+      census: `Added ${year} Census source`.trim(),
       birth: 'Added birth record source',
       death: 'Added death record source',
       marriage: 'Added marriage record source',
@@ -197,23 +234,38 @@ class BulkSourcerController {
   }
 
   async applyAllCitations() {
+    if (!this.currentSession) {
+      throw new Error('No active session');
+    }
+    
     this.currentSession.status = 'applying';
     const results = [];
 
-    for (const member of this.currentSession.members) {
-      if (member.matchStatus === 'matched' || member.matchStatus === 'manual') {
-        if (member.wikitreeId) {
-          const result = await this.applyCitationToProfile(member);
-          results.push(result);
-          member.citationApplied = result.success;
-        }
-      } else if (member.matchStatus === 'create_new') {
-        const result = await this.openCreateProfileForm(member);
-        results.push(result);
-      }
+    const membersToProcess = this.currentSession.members.filter(
+      m => m.wikitreeId && (m.matchStatus === 'matched' || m.matchStatus === 'manual')
+    );
+
+    for (const member of membersToProcess) {
+      const result = await this.applyCitationToProfile(member);
+      results.push(result);
+      member.citationApplied = result.success;
       
-      // Small delay to avoid rate limiting
-      await this.delay(500);
+      // Notify popup of progress
+      chrome.runtime.sendMessage({ 
+        action: 'citationProgress', 
+        memberId: member.id,
+        success: result.success 
+      }).catch(() => {}); // Ignore if popup closed
+      
+      // Delay to avoid rate limiting
+      await this.delay(1000);
+    }
+
+    // Handle create_new profiles
+    const newProfiles = this.currentSession.members.filter(m => m.matchStatus === 'create_new');
+    for (const member of newProfiles) {
+      const result = await this.openCreateProfileForm(member);
+      results.push(result);
     }
 
     this.currentSession.status = 'complete';
@@ -222,93 +274,93 @@ class BulkSourcerController {
 
   async applyCitationToProfile(member) {
     try {
-      // Open edit page in new tab
-      const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${member.wikitreeId}`;
+      const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${encodeURIComponent(member.wikitreeId)}`;
       
       const tab = await chrome.tabs.create({ url: editUrl, active: false });
       
-      // Wait for page load
       await this.waitForTabLoad(tab.id);
       
-      // Inject citation
-      await chrome.scripting.executeScript({
+      // Additional wait for page to fully render
+      await this.delay(500);
+      
+      const [result] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        func: this.injectCitationScript,
+        func: (citation, changeNote) => {
+          const bioTextarea = document.querySelector('textarea[name="wpTextbox1"]');
+          if (!bioTextarea) {
+            return { success: false, error: 'Biography textarea not found' };
+          }
+
+          let bioText = bioTextarea.value;
+          const sourcesMatch = bioText.match(/== ?Sources? ?==/i);
+          
+          if (sourcesMatch) {
+            const insertPos = sourcesMatch.index + sourcesMatch[0].length;
+            bioText = bioText.slice(0, insertPos) + '\n' + citation + bioText.slice(insertPos);
+          } else {
+            bioText += '\n\n== Sources ==\n' + citation;
+          }
+          
+          bioTextarea.value = bioText;
+          
+          // Trigger change event so WikiTree knows it changed
+          bioTextarea.dispatchEvent(new Event('change', { bubbles: true }));
+
+          const changeNoteInput = document.querySelector('input[name="wpSummary"]');
+          if (changeNoteInput) {
+            changeNoteInput.value = changeNote;
+          }
+
+          const saveButton = document.querySelector('input[name="wpSave"]');
+          if (saveButton) {
+            saveButton.click();
+            return { success: true, saved: true };
+          }
+          
+          return { success: true, saved: false };
+        },
         args: [this.currentSession.citation, this.currentSession.changeNote]
       });
       
-      // Close tab after a moment
-      await this.delay(1000);
+      // Wait for save to complete
+      if (result?.result?.saved) {
+        await this.delay(2000);
+      }
+      
       await chrome.tabs.remove(tab.id);
       
-      return { success: true, memberId: member.id };
+      return { success: result?.result?.success || false, memberId: member.id };
     } catch (err) {
       console.error('Failed to apply citation:', err);
       return { success: false, memberId: member.id, error: err.message };
     }
   }
 
-  // This function runs in the WikiTree page context
-  injectCitationScript(citation, changeNote) {
-    return new Promise((resolve) => {
-      // Find the biography textarea
-      const bioTextarea = document.querySelector('textarea[name="wpTextbox1"]');
-      if (!bioTextarea) {
-        resolve({ success: false, error: 'Biography textarea not found' });
-        return;
-      }
-
-      // Find Sources section or add at end
-      let bioText = bioTextarea.value;
-      const sourcesMatch = bioText.match(/== ?Sources? ?==/i);
-      
-      if (sourcesMatch) {
-        // Insert after Sources header
-        const insertPos = sourcesMatch.index + sourcesMatch[0].length;
-        bioText = bioText.slice(0, insertPos) + '\n' + citation + bioText.slice(insertPos);
-      } else {
-        // Add Sources section at end
-        bioText += '\n\n== Sources ==\n' + citation;
-      }
-      
-      bioTextarea.value = bioText;
-
-      // Set change note
-      const changeNoteInput = document.querySelector('input[name="wpSummary"]');
-      if (changeNoteInput) {
-        changeNoteInput.value = changeNote;
-      }
-
-      // Click save (or just prepare - depending on user preference)
-      const saveButton = document.querySelector('input[name="wpSave"]');
-      if (saveButton) {
-        saveButton.click();
-      }
-      
-      resolve({ success: true });
-    });
-  }
-
   async openCreateProfileForm(member) {
     const params = new URLSearchParams({
-      'firstName': member.firstName || '',
-      'lastName': member.lastName || '',
-      'birthDate': member.birthYear || '',
-      'birthLocation': member.birthPlace || ''
+      'FirstName': member.firstName || '',
+      'LastNameAtBirth': member.lastName || '',
+      'BirthDate': member.birthYear ? String(member.birthYear) : '',
+      'BirthLocation': member.birthPlace || ''
     });
     
     const createUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=0&${params}`;
     
-    // Open but keep active so user can review
     await chrome.tabs.create({ url: createUrl, active: true });
     
     return { success: true, action: 'create_new', memberId: member.id };
   }
 
   waitForTabLoad(tabId) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        chrome.tabs.onUpdated.removeListener(listener);
+        reject(new Error('Tab load timeout'));
+      }, 30000);
+      
       const listener = (id, changeInfo) => {
         if (id === tabId && changeInfo.status === 'complete') {
+          clearTimeout(timeout);
           chrome.tabs.onUpdated.removeListener(listener);
           resolve();
         }
