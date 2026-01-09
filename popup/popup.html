@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    
+    body {
+      width: 450px;
+      min-height: 300px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 14px;
+      padding: 16px;
+      background: #f5f5f5;
+    }
+    
+    h1 {
+      font-size: 18px;
+      margin-bottom: 16px;
+      color: #2e7d32;
+    }
+    
+    .step {
+      background: white;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+    
+    .step-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    
+    .step-number {
+      width: 24px;
+      height: 24px;
+      background: #2e7d32;
+      color: white;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 12px;
+    }
+    
+    .step-title {
+      font-weight: 600;
+    }
+    
+    .member-list {
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    
+    .member-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px;
+      border: 1px solid #e0e0e0;
+      border-radius: 4px;
+      margin-bottom: 8px;
+    }
+    
+    .member-item.matched {
+      border-color: #4caf50;
+      background: #f1f8e9;
+    }
+    
+    .member-item.manual {
+      border-color: #ff9800;
+      background: #fff3e0;
+    }
+    
+    .member-item.create_new {
+      border-color: #2196f3;
+      background: #e3f2fd;
+    }
+    
+    .member-name {
+      flex: 1;
+    }
+    
+    .member-match {
+      font-size: 12px;
+      color: #666;
+    }
+    
+    .wikitree-id-input {
+      width: 120px;
+      padding: 4px 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    
+    .status-badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 10px;
+      text-transform: uppercase;
+    }
+    
+    .status-badge.matched { background: #4caf50; color: white; }
+    .status-badge.manual { background: #ff9800; color: white; }
+    .status-badge.create_new { background: #2196f3; color: white; }
+    
+    button {
+      background: #2e7d32;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      width: 100%;
+    }
+    
+    button:hover {
+      background: #1b5e20;
+    }
+    
+    button:disabled {
+      background: #ccc;
+      cursor: not-allowed;
+    }
+    
+    button.secondary {
+      background: #757575;
+    }
+    
+    .change-note {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      margin-top: 8px;
+    }
+    
+    .progress {
+      margin-top: 12px;
+    }
+    
+    .progress-bar {
+      height: 4px;
+      background: #e0e0e0;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    
+    .progress-fill {
+      height: 100%;
+      background: #2e7d32;
+      transition: width 0.3s;
+    }
+    
+    .progress-text {
+      font-size: 12px;
+      color: #666;
+      margin-top: 4px;
+    }
+    
+    #initialView, #sessionView, #completeView {
+      display: none;
+    }
+    
+    #initialView.active, #sessionView.active, #completeView.active {
+      display: block;
+    }
+
+    .match-dropdown {
+      position: relative;
+    }
+
+    .match-options {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      background: white;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      z-index: 100;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+
+    .match-option {
+      padding: 8px;
+      cursor: pointer;
+      border-bottom: 1px solid #eee;
+    }
+
+    .match-option:hover {
+      background: #f5f5f5;
+    }
+
+    .match-option .name {
+      font-weight: 500;
+    }
+
+    .match-option .details {
+      font-size: 11px;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <h1>🌳 WikiTree Bulk Sourcer</h1>
+  
+  <!-- Initial View -->
+  <div id="initialView" class="active">
+    <div class="step">
+      <div class="step-header">
+        <div class="step-number">1</div>
+        <div class="step-title">Extract Household</div>
+      </div>
+      <p style="color: #666; margin-bottom: 12px;">
+        Navigate to a census or record on FamilySearch or Ancestry, then click below.
+      </p>
+      <button id="extractBtn">Extract Household Members</button>
+    </div>
+  </div>
+  
+  <!-- Session View -->
+  <div id="sessionView">
+    <div class="step">
+      <div class="step-header">
+        <div class="step-number">2</div>
+        <div class="step-title">Review Matches</div>
+      </div>
+      <div class="member-list" id="memberList"></div>
+    </div>
+    
+    <div class="step">
+      <div class="step-header">
+        <div class="step-number">3</div>
+        <div class="step-title">Change Note</div>
+      </div>
+      <input type="text" class="change-note" id="changeNote" placeholder="Added 1940 Census source">
+    </div>
+    
+    <button id="applyBtn">Apply Citations to All Matched Profiles</button>
+    
+    <div class="progress" id="progressSection" style="display: none;">
+      <div class="progress-bar">
+        <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+      </div>
+      <div class="progress-text" id="progressText">Processing...</div>
+    </div>
+  </div>
+  
+  <!-- Complete View -->
+  <div id="completeView">
+    <div class="step">
+      <h2 style="color: #2e7d32; margin-bottom: 12px;">✅ Complete!</h2>
+      <div id="resultsSummary"></div>
+    </div>
+    <button id="newSessionBtn" class="secondary">Start New Session</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
