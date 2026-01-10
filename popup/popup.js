@@ -1,16 +1,14 @@
+
 class PopupController {
   constructor() {
     this.session = null;
-    this.members = []; // Local copy to prevent loss on switching tabs
-    this.failedMembers = [];
+    this.members = [];
     this.init();
   }
 
   async init() {
-    // Load session from storage first (more reliable than background)
     await this.loadFromStorage();
     
-    // Also try to get from background
     try {
       const response = await chrome.runtime.sendMessage({ action: 'getSessionState' });
       if (response?.session && !this.session) {
@@ -76,11 +74,10 @@ class PopupController {
   }
 
   async reset() {
-    if (!confirm('This will clear all data. Continue?')) return;
+    if (!confirm('Clear all data?')) return;
     
     this.session = null;
     this.members = [];
-    this.failedMembers = [];
     
     await chrome.storage.local.remove(['bulkSourcerSession', 'bulkSourcerMembers']);
     await chrome.runtime.sendMessage({ action: 'clearSession' });
@@ -112,14 +109,8 @@ class PopupController {
       
       const data = await chrome.runtime.sendMessage({ action: 'extractHousehold' });
       
-      if (!data) {
-        throw new Error('Failed to extract data from page.');
-      }
-      
-      if (data.error) {
-        throw new Error(data.error);
-      }
-      
+      if (!data) throw new Error('Failed to extract data from page.');
+      if (data.error) throw new Error(data.error);
       if (!data.householdMembers || data.householdMembers.length === 0) {
         throw new Error('No household members found.');
       }
@@ -130,15 +121,10 @@ class PopupController {
 
       const response = await chrome.runtime.sendMessage({
         action: 'startBulkSession',
-        data: {
-          ...data,
-          sourceUrl: tab.url
-        }
+        data: { ...data, sourceUrl: tab.url }
       });
 
-      if (response.error) {
-        throw new Error(response.error);
-      }
+      if (response.error) throw new Error(response.error);
 
       this.session = response.session;
       this.members = JSON.parse(JSON.stringify(response.session.members));
@@ -146,8 +132,9 @@ class PopupController {
       
       this.updateUI();
       
+      const familyCount = this.session.allFamilyMembers?.length || 0;
       const baseInfo = this.session.baseProfile 
-        ? ` • Using family from ${this.session.baseProfile}` 
+        ? ` • Found ${familyCount} family members from ${this.session.baseProfile}` 
         : '';
       
       document.getElementById('extractionResult').innerHTML = `
@@ -179,7 +166,7 @@ class PopupController {
   updateUI() {
     if (!this.session) {
       document.getElementById('memberList').innerHTML = `
-        <div style="padding: 16px; text-align: center; color: #888; font-size: 11px;">
+        <div style="padding: 12px; text-align: center; color: #888; font-size: 10px;">
           Extract household first
         </div>
       `;
@@ -189,19 +176,19 @@ class PopupController {
 
     document.getElementById('changeNote').value = this.session.changeNote || '';
     
-    // Show match info
+    const familyCount = this.session.allFamilyMembers?.length || 0;
     const lockedWithIds = this.members.filter(m => m.locked && m.wikitreeId);
-    if (this.session.baseProfile || lockedWithIds.length > 0) {
+    
+    if (familyCount > 0 || lockedWithIds.length > 0) {
       document.getElementById('matchInfo').style.display = 'block';
-      const profiles = lockedWithIds.map(m => m.wikitreeId).join(', ') || this.session.baseProfile;
       document.getElementById('matchInfo').innerHTML = `
-        Using family data from: <strong>${profiles}</strong><br>
-        <span style="font-size: 10px;">Lock more profiles and click Recalculate to improve matching.</span>
+        ${familyCount} family members available for matching.
+        ${lockedWithIds.length > 0 ? `Lock profiles and Recalculate to fetch more.` : ''}
       `;
     } else {
       document.getElementById('matchInfo').style.display = 'block';
       document.getElementById('matchInfo').innerHTML = `
-        No WikiTree profiles detected. Enter IDs manually, lock them, and click Recalculate.
+        No WikiTree profile detected. Enter IDs, lock them, and Recalculate.
       `;
     }
     
@@ -214,90 +201,83 @@ class PopupController {
     container.innerHTML = '';
 
     if (!this.members || this.members.length === 0) {
-      container.innerHTML = `<div style="padding: 16px; text-align: center; color: #888; font-size: 11px;">No members</div>`;
+      container.innerHTML = `<div style="padding: 12px; text-align: center; color: #888; font-size: 10px;">No members</div>`;
       return;
     }
 
-    // Get all family members for dropdowns
     const allFamily = this.session?.allFamilyMembers || [];
 
-    this.members.forEach((member, index) => {
+    this.members.forEach((member) => {
       const div = document.createElement('div');
-      
-      // Determine display status
-      let displayStatus = member.matchStatus;
-      if (member.error) displayStatus = 'error';
-      else if (member.citationApplied) displayStatus = 'success';
-      
-      div.className = `member-item ${displayStatus} ${member.locked ? 'locked' : ''}`;
-      div.dataset.memberId = member.id;
+      div.className = `member-item ${member.matchStatus} ${member.locked ? 'locked' : ''}`;
       
       // Build details
       const details = [];
       if (member.relationship) details.push(member.relationship);
-      if (member.age) details.push(`Age ${member.age}`);
+      if (member.age) details.push(`${member.age}`);
       if (member.birthYear) details.push(`b.${member.birthYear}`);
       
       // Build dropdown options
-      let dropdownOptions = '<option value="">-- Select match --</option>';
+      let dropdownOptions = '<option value="">-- Select --</option>';
+      dropdownOptions += '<option value="__NEW__">+ Create New Profile</option>';
       
-      // Add possible matches first
+      // Add possible matches first (sorted by confidence)
       if (member.possibleMatches && member.possibleMatches.length > 0) {
+        dropdownOptions += '<optgroup label="Suggested Matches">';
         member.possibleMatches.forEach(match => {
           const selected = member.wikitreeId === match.id ? 'selected' : '';
           const confidence = Math.round(match.confidence * 100);
-          dropdownOptions += `<option value="${match.id}" data-numeric="${match.numericId || ''}" ${selected}>${match.id} (${confidence}%) ${match.displayName}</option>`;
+          dropdownOptions += `<option value="${match.id}" data-numeric="${match.numericId || ''}" ${selected}>${match.id} (${confidence}%) - ${match.displayName}</option>`;
         });
+        dropdownOptions += '</optgroup>';
       }
       
-      // Add all family members that aren't already in possibleMatches
+      // Add all family members that aren't in possible matches
       if (allFamily.length > 0) {
         const possibleIds = new Set((member.possibleMatches || []).map(m => m.id));
         const otherFamily = allFamily.filter(fm => !possibleIds.has(fm.wikitreeId));
         
         if (otherFamily.length > 0) {
-          dropdownOptions += '<option disabled>──────────</option>';
+          dropdownOptions += '<optgroup label="All Family">';
           otherFamily.forEach(fm => {
             const selected = member.wikitreeId === fm.wikitreeId ? 'selected' : '';
             dropdownOptions += `<option value="${fm.wikitreeId}" data-numeric="${fm.numericId || ''}" ${selected}>${fm.wikitreeId} - ${fm.firstName} ${fm.lastName}</option>`;
           });
+          dropdownOptions += '</optgroup>';
         }
       }
       
-      // Error display
-      const errorHtml = member.error ? `<div class="member-error">⚠ ${member.error}</div>` : '';
+      // Set selected to __NEW__ if status is new
+      if (member.matchStatus === 'new') {
+        dropdownOptions = dropdownOptions.replace('value="__NEW__"', 'value="__NEW__" selected');
+      }
+      
+      // Lock button SVG icons
+      const lockClosedSvg = `<svg class="lock-closed" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>`;
+      const lockOpenSvg = `<svg class="lock-open" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/></svg>`;
       
       div.innerHTML = `
-        <div class="member-row">
-          <div class="member-info">
-            <div class="member-name">${member.name || 'Unknown'}</div>
-            ${details.length > 0 ? `<div class="member-details">${details.join(' • ')}</div>` : ''}
-            ${errorHtml}
-          </div>
-          <span class="status-badge ${displayStatus}">${this.getStatusLabel(displayStatus)}</span>
+        <div class="member-info">
+          <div class="member-name" title="${member.name || 'Unknown'}">${member.name || 'Unknown'}</div>
+          <div class="member-details">${details.join(' • ')}</div>
         </div>
+        <span class="status-badge ${member.matchStatus}">${this.getStatusLabel(member.matchStatus)}</span>
         <div class="member-controls">
           <select class="match-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
             ${dropdownOptions}
           </select>
           <input type="text" 
-                 class="wikitree-id-input ${member.wikitreeId ? 'has-value' : ''}"
-                 placeholder="WikiTree-ID"
+                 class="wikitree-id-input"
+                 placeholder="ID"
                  data-member-id="${member.id}"
                  value="${member.wikitreeId || ''}"
                  ${member.locked ? 'disabled' : ''}
           >
-          <button class="btn-small btn-new ${member.matchStatus === 'new' ? 'active' : ''}"
-                  data-member-id="${member.id}"
-                  data-action="new"
-                  ${member.locked ? 'disabled' : ''}>
-            New
-          </button>
           <button class="btn-lock ${member.locked ? 'locked' : ''}"
                   data-member-id="${member.id}"
-                  data-action="lock"
-                  title="${member.locked ? 'Unlock to edit' : 'Lock to confirm'}">
-            ${member.locked ? '🔒' : '🔓'}
+                  title="${member.locked ? 'Unlock' : 'Lock'}">
+            ${lockClosedSvg}
+            ${lockOpenSvg}
           </button>
         </div>
       `;
@@ -305,23 +285,24 @@ class PopupController {
       // Event listeners
       const selectEl = div.querySelector('.match-select');
       selectEl.addEventListener('change', (e) => {
-        const option = e.target.selectedOptions[0];
-        const numericId = option?.dataset?.numeric || null;
-        this.setMemberMatch(member.id, e.target.value, numericId);
+        const value = e.target.value;
+        if (value === '__NEW__') {
+          this.setMemberAsNew(member.id);
+        } else {
+          const option = e.target.selectedOptions[0];
+          const numericId = option?.dataset?.numeric || null;
+          this.setMemberMatch(member.id, value, numericId);
+        }
       });
       
       const inputEl = div.querySelector('.wikitree-id-input');
       inputEl.addEventListener('change', (e) => {
         this.setMemberMatch(member.id, e.target.value.trim(), null);
-      });
-      inputEl.addEventListener('input', (e) => {
-        e.target.classList.toggle('has-value', e.target.value.length > 0);
+        // Update the dropdown to match
+        selectEl.value = e.target.value.trim() || '';
       });
       
-      const newBtn = div.querySelector('[data-action="new"]');
-      newBtn.addEventListener('click', () => this.toggleNew(member.id));
-      
-      const lockBtn = div.querySelector('[data-action="lock"]');
+      const lockBtn = div.querySelector('.btn-lock');
       lockBtn.addEventListener('click', () => this.toggleLock(member.id));
 
       container.appendChild(div);
@@ -331,13 +312,12 @@ class PopupController {
   getStatusLabel(status) {
     const labels = {
       auto: 'Auto',
-      manual: 'Manual',
+      manual: 'Set',
+      suggested: 'Suggested',
       new: 'New',
-      unmatched: 'None',
-      error: 'Error',
-      success: 'Done'
+      unmatched: '?'
     };
-    return labels[status] || status;
+    return labels[status] || '?';
   }
 
   setMemberMatch(memberId, wikitreeId, numericId) {
@@ -346,11 +326,10 @@ class PopupController {
     
     member.wikitreeId = wikitreeId || null;
     member.numericId = numericId || null;
-    member.error = null;
     
     if (wikitreeId) {
       member.matchStatus = 'manual';
-    } else if (member.matchStatus !== 'new') {
+    } else {
       member.matchStatus = 'unmatched';
     }
     
@@ -359,21 +338,14 @@ class PopupController {
     this.saveToStorage();
   }
 
-  toggleNew(memberId) {
+  setMemberAsNew(memberId) {
     const member = this.members.find(m => m.id === memberId);
     if (!member || member.locked) return;
     
-    if (member.matchStatus === 'new') {
-      member.matchStatus = 'unmatched';
-      member.wikitreeId = null;
-      member.numericId = null;
-    } else {
-      member.matchStatus = 'new';
-      member.wikitreeId = null;
-      member.numericId = null;
-    }
+    member.matchStatus = 'new';
+    member.wikitreeId = null;
+    member.numericId = null;
     
-    member.error = null;
     this.renderMemberList();
     this.updateStepStatus();
     this.saveToStorage();
@@ -383,13 +355,14 @@ class PopupController {
     const member = this.members.find(m => m.id === memberId);
     if (!member) return;
     
-    // Can only lock if there's a wikitreeId or status is 'new'
-    if (!member.locked && !member.wikitreeId && member.matchStatus !== 'new') {
-      return; // Can't lock without a match or 'new' status
+    // Can lock if has wikitreeId or is marked as new
+    if (!member.locked) {
+      if (!member.wikitreeId && member.matchStatus !== 'new') {
+        return;
+      }
     }
     
     member.locked = !member.locked;
-    member.error = null;
     
     this.renderMemberList();
     this.updateStepStatus();
@@ -414,7 +387,6 @@ class PopupController {
     btn.textContent = 'Working...';
     
     try {
-      // Save current state to background
       await this.syncToBackground();
       
       const response = await chrome.runtime.sendMessage({
@@ -422,31 +394,32 @@ class PopupController {
         members: this.members
       });
       
-      if (response.error) {
-        throw new Error(response.error);
-      }
+      if (response.error) throw new Error(response.error);
       
       if (response.session) {
         this.session = response.session;
-        // Update members but preserve locked status and user-entered IDs
+        // Merge - keep locked members' choices, update unlocked
         response.session.members.forEach(newMember => {
-          const existingMember = this.members.find(m => m.id === newMember.id);
-          if (existingMember && existingMember.locked) {
-            // Keep locked member's data
-            newMember.wikitreeId = existingMember.wikitreeId;
-            newMember.numericId = existingMember.numericId;
-            newMember.matchStatus = existingMember.matchStatus;
-            newMember.locked = true;
+          const idx = this.members.findIndex(m => m.id === newMember.id);
+          if (idx >= 0) {
+            const existing = this.members[idx];
+            if (existing.locked) {
+              // Keep locked member's data, but update possibleMatches
+              newMember.wikitreeId = existing.wikitreeId;
+              newMember.numericId = existing.numericId;
+              newMember.matchStatus = existing.matchStatus;
+              newMember.locked = true;
+            }
+            this.members[idx] = newMember;
           }
         });
-        this.members = response.session.members;
         await this.saveToStorage();
         this.updateUI();
       }
     } catch (err) {
       console.error('Recalculation error:', err);
       document.getElementById('resultsSection').innerHTML = `
-        <div class="error-box">Recalculation error: ${err.message}</div>
+        <div class="error-box">Error: ${err.message}</div>
       `;
     } finally {
       btn.disabled = false;
@@ -456,12 +429,12 @@ class PopupController {
 
   updateStepStatus() {
     const locked = this.members.filter(m => m.locked).length;
-    const withMatch = this.members.filter(m => m.locked && m.wikitreeId).length;
-    const newProfiles = this.members.filter(m => m.locked && m.matchStatus === 'new').length;
+    const toUpdate = this.members.filter(m => m.locked && m.wikitreeId && m.matchStatus !== 'new').length;
+    const toCreate = this.members.filter(m => m.locked && m.matchStatus === 'new').length;
     
     document.getElementById('step2Status').textContent = `${locked}/${this.members.length} locked`;
     document.getElementById('step3Status').textContent = 
-      locked > 0 ? `${withMatch} update, ${newProfiles} new` : '';
+      locked > 0 ? `${toUpdate} edit, ${toCreate} new` : '';
   }
 
   async applyAllCitations() {
@@ -476,46 +449,33 @@ class PopupController {
     const toCreate = locked.filter(m => m.matchStatus === 'new');
     
     const msg = [];
-    if (toUpdate.length > 0) msg.push(`Update ${toUpdate.length} profiles`);
+    if (toUpdate.length > 0) msg.push(`Open ${toUpdate.length} edit tabs with citation staged`);
     if (toCreate.length > 0) msg.push(`Open ${toCreate.length} new profile forms`);
     
-    if (!confirm(`This will:\n• ${msg.join('\n• ')}\n\nContinue?`)) {
+    if (!confirm(`This will:\n• ${msg.join('\n• ')}\n\nYou will need to review and save each tab manually.\n\nContinue?`)) {
       return;
     }
     
     const btn = document.getElementById('applyBtn');
     btn.disabled = true;
-    btn.textContent = 'Applying...';
+    btn.textContent = 'Opening tabs...';
     
     document.getElementById('progressSection').style.display = 'block';
     document.getElementById('progressFill').style.width = '0%';
     document.getElementById('resultsSection').innerHTML = '';
     
-    this.failedMembers = [];
-    
     const total = locked.length;
     let processed = 0;
+    let errors = 0;
     
     const progressListener = (message) => {
       if (message.action === 'citationProgress') {
         processed++;
+        if (!message.success) errors++;
         const percent = (processed / total) * 100;
         document.getElementById('progressFill').style.width = `${percent}%`;
         document.getElementById('progressText').textContent = 
-          `Processing ${processed} of ${total}...`;
-        
-        // Update member status
-        const member = this.members.find(m => m.id === message.memberId);
-        if (member) {
-          if (message.success) {
-            member.citationApplied = true;
-            member.error = null;
-          } else if (message.error) {
-            member.error = message.error;
-            this.failedMembers.push(member);
-          }
-        }
-        this.renderMemberList();
+          `Opening ${processed} of ${total}...`;
       }
     };
     chrome.runtime.onMessage.addListener(progressListener);
@@ -532,38 +492,22 @@ class PopupController {
       
       chrome.runtime.onMessage.removeListener(progressListener);
       
-      if (response.error) {
-        throw new Error(response.error);
-      }
+      if (response.error) throw new Error(response.error);
       
-      const updated = response.results.filter(r => r.success && r.wikitreeId).length;
-      const created = response.results.filter(r => r.actionType === 'create' && r.success).length;
+      const editOpened = response.results.filter(r => r.success && !r.actionType).length;
+      const createOpened = response.results.filter(r => r.success && r.actionType === 'create').length;
       const failed = response.results.filter(r => !r.success).length;
       
-      let resultHTML = `<div class="success-box"><strong>Complete!</strong><br>`;
-      if (updated > 0) resultHTML += `✓ ${updated} profiles updated<br>`;
-      if (created > 0) resultHTML += `✓ ${created} new profile forms opened<br>`;
-      if (failed > 0) resultHTML += `✗ ${failed} failed`;
+      let resultHTML = `<div class="success-box">`;
+      if (editOpened > 0) resultHTML += `✓ ${editOpened} edit tabs opened<br>`;
+      if (createOpened > 0) resultHTML += `✓ ${createOpened} new profile forms opened<br>`;
+      resultHTML += `Review and save each tab manually.`;
+      if (failed > 0) resultHTML += `<br>✗ ${failed} failed to open`;
       resultHTML += `</div>`;
       
-      if (this.failedMembers.length > 0) {
-        resultHTML += `<button id="retryBtn" class="warning" style="margin-top: 6px;">Retry ${this.failedMembers.length} Failed</button>`;
-      }
-      
       document.getElementById('resultsSection').innerHTML = resultHTML;
-      
-      // Add retry button handler
-      const retryBtn = document.getElementById('retryBtn');
-      if (retryBtn) {
-        retryBtn.addEventListener('click', () => this.retryFailed());
-      }
-      
-      if (failed === 0) {
-        document.getElementById('step3Number').classList.add('complete');
-        document.getElementById('step3Status').textContent = '✓';
-      }
-      
-      await this.saveToStorage();
+      document.getElementById('step3Number').classList.add('complete');
+      document.getElementById('step3Status').textContent = '✓';
       
     } catch (err) {
       console.error('Apply error:', err);
@@ -572,95 +516,10 @@ class PopupController {
       `;
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Apply to Locked Profiles';
-      chrome.runtime.onMessage.removeListener(progressListener);
-    }
-  }
-
-  async retryFailed() {
-    if (this.failedMembers.length === 0) return;
-    
-    const btn = document.getElementById('retryBtn');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Retrying...';
-    }
-    
-    document.getElementById('progressSection').style.display = 'block';
-    document.getElementById('progressFill').style.width = '0%';
-    
-    const total = this.failedMembers.length;
-    let processed = 0;
-    
-    const progressListener = (message) => {
-      if (message.action === 'citationProgress') {
-        processed++;
-        const percent = (processed / total) * 100;
-        document.getElementById('progressFill').style.width = `${percent}%`;
-        document.getElementById('progressText').textContent = 
-          `Retrying ${processed} of ${total}...`;
-        
-        const member = this.members.find(m => m.id === message.memberId);
-        if (member) {
-          if (message.success) {
-            member.citationApplied = true;
-            member.error = null;
-          } else if (message.error) {
-            member.error = message.error;
-          }
-        }
-        this.renderMemberList();
-      }
-    };
-    chrome.runtime.onMessage.addListener(progressListener);
-
-    try {
-      const changeNote = document.getElementById('changeNote').value || this.session.changeNote;
-      
-      const response = await chrome.runtime.sendMessage({
-        action: 'retryFailed',
-        failedMembers: this.failedMembers,
-        changeNote: changeNote,
-        citation: this.session.citation
-      });
-      
-      chrome.runtime.onMessage.removeListener(progressListener);
-      
-      const newFailed = response.results.filter(r => !r.success);
-      this.failedMembers = this.members.filter(m => 
-        newFailed.some(f => f.memberId === m.id)
-      );
-      
-      const succeeded = response.results.filter(r => r.success).length;
-      
-      let resultHTML = '';
-      if (succeeded > 0) {
-        resultHTML += `<div class="success-box">✓ ${succeeded} retries succeeded</div>`;
-      }
-      if (this.failedMembers.length > 0) {
-        resultHTML += `<div class="error-box">✗ ${this.failedMembers.length} still failed</div>`;
-        resultHTML += `<button id="retryBtn" class="warning" style="margin-top: 6px;">Retry ${this.failedMembers.length} Failed</button>`;
-      }
-      
-      document.getElementById('resultsSection').innerHTML = resultHTML;
-      
-      const newRetryBtn = document.getElementById('retryBtn');
-      if (newRetryBtn) {
-        newRetryBtn.addEventListener('click', () => this.retryFailed());
-      }
-      
-      await this.saveToStorage();
-      
-    } catch (err) {
-      console.error('Retry error:', err);
-      document.getElementById('resultsSection').innerHTML = `
-        <div class="error-box">Retry error: ${err.message}</div>
-      `;
-    } finally {
+      btn.textContent = 'Open Edit Tabs';
       chrome.runtime.onMessage.removeListener(progressListener);
     }
   }
 }
 
-// Initialize popup
 new PopupController();
