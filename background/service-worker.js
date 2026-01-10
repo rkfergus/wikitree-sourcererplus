@@ -6,6 +6,67 @@ class BulkSourcerController {
     this.setupMessageHandlers();
   }
 
+  // Add this method to BulkSourcerController class
+async requestCitationFromSourcer(tabId) {
+  try {
+    // First, check if WikiTree Sourcer is installed
+    // You'll need to replace this with the actual extension ID from WikiTree Sourcer
+    const WIKITREE_SOURCER_ID = 'YOUR_WIKITREE_SOURCER_EXTENSION_ID_HERE';
+    
+    // Try to send a message to WikiTree Sourcer
+    const response = await chrome.runtime.sendMessage(
+      WIKITREE_SOURCER_ID,
+      {
+        action: 'buildCitation',
+        tabId: tabId
+      }
+    );
+    
+    if (response && response.citation) {
+      console.log('Got citation from WikiTree Sourcer:', response.citation);
+      return response.citation;
+    }
+  } catch (err) {
+    console.log('WikiTree Sourcer not available or not responding:', err);
+  }
+  
+  return null;
+}
+
+// Update extractHousehold method
+async extractHousehold(tabId) {
+  try {
+    // First, try to get citation from WikiTree Sourcer
+    const sourcerCitation = await this.requestCitationFromSourcer(tabId);
+    
+    // Inject and run extraction
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content/extractor.js']
+    });
+    
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        if (typeof window.bulkSourcerExtract === 'function') {
+          return window.bulkSourcerExtract();
+        }
+        return null;
+      }
+    });
+    
+    const extractedData = result?.result;
+    if (extractedData && sourcerCitation) {
+      extractedData.citation = sourcerCitation;
+    }
+    
+    return extractedData;
+  } catch (err) {
+    console.error('Extraction error:', err);
+    throw new Error(`Failed to extract: ${err.message}`);
+  }
+}
+
   setupMessageHandlers() {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       this.handleMessage(message, sender).then(sendResponse).catch(err => {
@@ -89,12 +150,10 @@ class BulkSourcerController {
         id: member.id || `member-${index}`,
         wikitreeId: null,
         matchStatus: 'pending',
-        matchStatus: 'pending',
         matchConfidence: 0,
         citationApplied: false
       })),
       changeNote: this.generateChangeNote(sourceType, data),
-      status: 'matching'
       status: 'matching'
     };
 
@@ -250,8 +309,6 @@ class BulkSourcerController {
     return maxLen > 0 ? 1 - (matrix[s1.length][s2.length] / maxLen) : 1;
   }
 
-=======
->>>>>>> origin/master
   generateChangeNote(sourceType, data) {
     const year = data.censusYear || '';
     const templates = {
@@ -305,9 +362,16 @@ class BulkSourcerController {
 
   async applyCitationToProfile(member) {
     try {
-      const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${encodeURIComponent(member.wikitreeId)}`;
-      
-      const tab = await chrome.tabs.create({ url: editUrl, active: false });
+          // Get numeric ID for the edit URL
+          const numericId = await this.getWikiTreeNumericId(member.wikitreeId);
+          if (!numericId) {
+            throw new Error(`Could not get numeric ID for ${member.wikitreeId}`);
+          }
+    
+    const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${numericId}`;
+    
+    const tab = await chrome.tabs.create({ url: editUrl, active: false });
+    
       
       await this.waitForTabLoad(tab.id);
       
@@ -400,11 +464,221 @@ class BulkSourcerController {
     });
   }
 
-=======
->>>>>>> origin/master
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
+
+  // Add these methods to BulkSourcerController class
+
+async detectCurrentWikiTreeProfile() {
+  // Check if any WikiTree profile page is open
+  const tabs = await chrome.tabs.query({ url: 'https://www.wikitree.com/wiki/*' });
+  
+  if (tabs.length > 0) {
+    // Use the first WikiTree tab found
+    const wikiTreeTab = tabs[0];
+    
+    // Inject family extractor
+    await chrome.scripting.executeScript({
+      target: { tabId: wikiTreeTab.id },
+      files: ['content/wikitree-family-extractor.js']
+    });
+    
+    // Extract family data
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: wikiTreeTab.id },
+      func: () => window.extractWikiTreeFamily ? window.extractWikiTreeFamily() : null
+    });
+    
+    return result?.result;
+  }
+  
+  return null;
+}
+
+async enhancedProfileMatching(householdMembers, familyData) {
+  const matchedMembers = [];
+  
+  for (const member of householdMembers) {
+    let match = null;
+    let confidence = 0;
+    
+    // First, try to match with family members if we have family data
+    if (familyData && familyData.familyMembers) {
+      for (const familyMember of familyData.familyMembers) {
+        const matchScore = this.calculateFamilyMatchScore(member, familyMember);
+        
+        if (matchScore > confidence) {
+          confidence = matchScore;
+          match = {
+            wikitreeId: familyMember.wikitreeId,
+            source: 'family',
+            confidence: matchScore,
+            familyRelation: familyMember.relation
+          };
+        }
+      }
+    }
+    
+    // If high confidence match from family, use it
+    if (match && confidence > 0.8) {
+      member.wikitreeId = match.wikitreeId;
+      member.matchStatus = 'matched';
+      member.matchConfidence = confidence;
+      member.matchSource = 'family';
+    } else {
+      // Fall back to API search
+      const apiMatches = await this.searchWikiTreeProfile(member);
+      
+      if (apiMatches.length === 1 && apiMatches[0].confidence > 0.7) {
+        member.wikitreeId = apiMatches[0].id;
+        member.matchStatus = 'matched';
+        member.matchConfidence = apiMatches[0].confidence;
+        member.matchSource = 'api';
+      } else if (apiMatches.length > 0) {
+        member.possibleMatches = apiMatches;
+        member.matchStatus = 'manual';
+        
+        // If we had a family match with lower confidence, include it
+        if (match) {
+          member.possibleMatches.unshift({
+            id: match.wikitreeId,
+            displayName: `${match.wikitreeId} (from family group)`,
+            confidence: match.confidence,
+            source: 'family'
+          });
+        }
+      } else {
+        member.matchStatus = 'create_new';
+      }
+    }
+    
+    matchedMembers.push(member);
+  }
+  
+  return matchedMembers;
+}
+
+calculateFamilyMatchScore(householdMember, familyMember) {
+  let score = 0;
+  let factors = 0;
+  
+  // Match relationship
+  if (householdMember.relationship && familyMember.relation) {
+    factors++;
+    const hRel = householdMember.relationship.toLowerCase();
+    const fRel = familyMember.relation.toLowerCase();
+    
+    if (hRel === fRel || 
+        (hRel === 'head' && fRel === 'self') ||
+        (hRel === 'wife' && fRel === 'spouse') ||
+        (hRel === 'husband' && fRel === 'spouse') ||
+        (hRel === 'son' && fRel === 'child') ||
+        (hRel === 'daughter' && fRel === 'child')) {
+      score += 1;
+    }
+  }
+  
+  // Match names
+  if (householdMember.firstName && familyMember.firstName) {
+    factors++;
+    if (this.fuzzyMatch(householdMember.firstName, familyMember.firstName) > 0.8) {
+      score += 1;
+    }
+  }
+  
+  if (householdMember.lastName && familyMember.lastName) {
+    factors++;
+    if (this.fuzzyMatch(householdMember.lastName, familyMember.lastName) > 0.8) {
+      score += 1;
+    }
+  }
+  
+  // Match birth year if available
+  if (householdMember.birthYear && familyMember.birthDate) {
+    factors++;
+    const familyYear = parseInt(familyMember.birthDate.substring(0, 4));
+    if (Math.abs(householdMember.birthYear - familyYear) <= 2) {
+      score += 1;
+    }
+  }
+  
+  return factors > 0 ? score / factors : 0;
+}
+
+// Update startBulkSession to use enhanced matching
+async startBulkSession(data) {
+  const { sourceUrl, sourceType, householdMembers, citation, recordTitle } = data;
+  
+  // Check for open WikiTree profile
+  const familyData = await this.detectCurrentWikiTreeProfile();
+  
+  this.currentSession = {
+    id: Date.now(),
+    sourceUrl,
+    sourceType,
+    citation,
+    recordTitle,
+    members: householdMembers.map((member, index) => ({
+      ...member,
+      id: member.id || `member-${index}`,
+      wikitreeId: null,
+      matchStatus: 'pending',
+      matchConfidence: 0,
+      citationApplied: false
+    })),
+    changeNote: data.changeNote || this.generateChangeNote(sourceType, data),
+    status: 'matching',
+    baseProfile: familyData?.currentProfile || null
+  };
+
+  // If we found a WikiTree profile, mark the head of household
+  if (familyData?.currentProfile) {
+    // Try to identify head of household
+    const headMember = this.currentSession.members.find(m => 
+      m.relationship?.toLowerCase() === 'head' || 
+      m.relationship?.toLowerCase() === 'self' ||
+      (!m.relationship && this.currentSession.members.indexOf(m) === 0)
+    );
+    
+    if (headMember) {
+      headMember.wikitreeId = familyData.currentProfile;
+      headMember.matchStatus = 'matched';
+      headMember.matchConfidence = 1;
+      headMember.matchSource = 'current_tab';
+    }
+  }
+
+  // Enhanced matching with family data
+  this.currentSession.members = await this.enhancedProfileMatching(
+    this.currentSession.members,
+    familyData
+  );
+  
+  this.currentSession.status = 'ready';
+  
+  return { session: this.currentSession };
+}
+
+
+// Add this method to BulkSourcerController class
+async getWikiTreeNumericId(wikitreeId) {
+  try {
+    // Use WikiTree API to get the numeric ID
+    const response = await fetch(
+      `https://api.wikitree.com/api.php?action=getPerson&key=${wikitreeId}&fields=Id`
+    );
+    const data = await response.json();
+    
+    if (data && data[0] && data[0].person) {
+      return data[0].person.Id;
+    }
+  } catch (err) {
+    console.error('Failed to get numeric ID for', wikitreeId, err);
+  }
+  return null;
+}
+
 }
 
 // Initialize
