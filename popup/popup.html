@@ -10,7 +10,7 @@
     }
     
     body {
-      width: 500px;
+      width: 520px;
       min-height: 400px;
       max-height: 600px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -22,7 +22,7 @@
     
     .header {
       background: white;
-      padding: 16px;
+      padding: 12px 16px;
       border-bottom: 1px solid #e0e0e0;
       box-shadow: 0 1px 3px rgba(0,0,0,0.1);
     }
@@ -36,32 +36,27 @@
     .content {
       flex: 1;
       overflow-y: auto;
-      padding: 16px;
+      padding: 12px;
     }
     
     .step {
       background: white;
       border-radius: 8px;
-      padding: 16px;
-      margin-bottom: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-    }
-    
-    .step.disabled {
-      opacity: 0.5;
-      pointer-events: none;
     }
     
     .step-header {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     
     .step-number {
-      width: 24px;
-      height: 24px;
+      width: 22px;
+      height: 22px;
       background: #2e7d32;
       color: white;
       border-radius: 50%;
@@ -70,6 +65,7 @@
       justify-content: center;
       font-weight: bold;
       font-size: 12px;
+      flex-shrink: 0;
     }
     
     .step-number.complete {
@@ -82,128 +78,175 @@
     }
     
     .step-status {
-      font-size: 12px;
+      font-size: 11px;
       color: #666;
     }
     
     .member-list {
-      max-height: 250px;
+      max-height: 220px;
       overflow-y: auto;
       border: 1px solid #e0e0e0;
       border-radius: 4px;
-      padding: 8px;
       margin: 8px 0;
     }
     
     .member-item {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px;
-      border: 1px solid #e0e0e0;
-      border-radius: 4px;
-      margin-bottom: 8px;
+      flex-direction: column;
+      padding: 8px 10px;
+      border-bottom: 1px solid #e8e8e8;
       background: white;
     }
     
     .member-item:last-child {
-      margin-bottom: 0;
+      border-bottom: none;
     }
     
     .member-item.matched {
-      border-color: #4caf50;
       background: #f1f8e9;
     }
     
+    .member-item.likely {
+      background: #fff8e1;
+    }
+    
     .member-item.manual {
-      border-color: #ff9800;
       background: #fff3e0;
     }
     
     .member-item.create_new {
-      border-color: #2196f3;
       background: #e3f2fd;
     }
     
     .member-item.confirmed {
-      border-width: 2px;
+      border-left: 3px solid #4caf50;
     }
     
-    .member-info {
-      flex: 1;
-    }
-    
-    .member-name {
-      font-weight: 500;
-      margin-bottom: 2px;
-    }
-    
-    .member-details {
-      font-size: 12px;
-      color: #666;
-    }
-    
-    .member-match {
-      font-size: 12px;
-      color: #2e7d32;
-      margin-top: 2px;
-    }
-    
-    .member-controls {
+    .member-row {
       display: flex;
       align-items: center;
       gap: 8px;
     }
     
-    .wikitree-id-input {
-      width: 100px;
-      padding: 4px 8px;
-      border: 1px solid #ccc;
-      border-radius: 4px;
-      font-size: 12px;
+    .member-info {
+      flex: 1;
+      min-width: 0;
     }
     
-    .wikitree-id-input.confirmed {
-      border-color: #4caf50;
-      background: #f1f8e9;
+    .member-name {
+      font-weight: 500;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     
-    .confirm-btn {
-      padding: 4px 8px;
-      font-size: 12px;
-      background: #4caf50;
-      color: white;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-    
-    .confirm-btn.confirmed {
-      background: #e0e0e0;
+    .member-details {
+      font-size: 11px;
       color: #666;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    
+    .member-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
     }
     
     .status-badge {
-      font-size: 10px;
-      padding: 2px 6px;
-      border-radius: 10px;
+      font-size: 9px;
+      padding: 2px 5px;
+      border-radius: 8px;
       text-transform: uppercase;
       white-space: nowrap;
+      flex-shrink: 0;
     }
     
     .status-badge.matched { background: #4caf50; color: white; }
+    .status-badge.likely { background: #ffc107; color: #333; }
     .status-badge.manual { background: #ff9800; color: white; }
     .status-badge.create_new { background: #2196f3; color: white; }
-    .status-badge.family { background: #9c27b0; color: white; }
+    .status-badge.unmatched { background: #9e9e9e; color: white; }
+    
+    .wikitree-id-input {
+      flex: 1;
+      min-width: 80px;
+      max-width: 120px;
+      padding: 4px 6px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 11px;
+    }
+    
+    .wikitree-id-input:focus {
+      outline: none;
+      border-color: #2e7d32;
+    }
+    
+    .wikitree-id-input.has-value {
+      border-color: #4caf50;
+      background: #f9fff9;
+    }
+    
+    .btn-small {
+      padding: 4px 8px;
+      font-size: 11px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    
+    .btn-confirm {
+      background: #4caf50;
+      color: white;
+    }
+    
+    .btn-confirm:hover {
+      background: #43a047;
+    }
+    
+    .btn-confirm.confirmed {
+      background: #81c784;
+    }
+    
+    .btn-new {
+      background: #2196f3;
+      color: white;
+    }
+    
+    .btn-new:hover {
+      background: #1e88e5;
+    }
+    
+    .btn-new.confirmed {
+      background: #64b5f6;
+    }
+    
+    .match-dropdown {
+      position: relative;
+    }
+    
+    .match-select {
+      padding: 4px 6px;
+      font-size: 11px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: white;
+      max-width: 150px;
+    }
     
     button {
       background: #2e7d32;
       color: white;
       border: none;
-      padding: 10px 20px;
+      padding: 8px 16px;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 14px;
+      font-size: 13px;
       width: 100%;
     }
     
@@ -226,23 +269,26 @@
     
     .button-group {
       display: flex;
-      gap: 8px;
+      gap: 6px;
     }
     
     .button-group button {
       flex: 1;
+      padding: 6px 10px;
+      font-size: 12px;
     }
     
     .change-note {
       width: 100%;
-      padding: 8px;
+      padding: 6px 8px;
       border: 1px solid #ccc;
       border-radius: 4px;
-      margin-top: 8px;
+      margin-top: 6px;
+      font-size: 12px;
     }
     
     .progress {
-      margin-top: 12px;
+      margin-top: 10px;
     }
     
     .progress-bar {
@@ -259,7 +305,7 @@
     }
     
     .progress-text {
-      font-size: 12px;
+      font-size: 11px;
       color: #666;
       margin-top: 4px;
     }
@@ -268,9 +314,9 @@
       background: #e3f2fd;
       border: 1px solid #2196f3;
       border-radius: 4px;
-      padding: 8px;
-      margin: 8px 0;
-      font-size: 12px;
+      padding: 6px 8px;
+      margin: 6px 0;
+      font-size: 11px;
       color: #1565c0;
     }
     
@@ -278,9 +324,9 @@
       background: #ffebee;
       border: 1px solid #f44336;
       border-radius: 4px;
-      padding: 8px;
-      margin: 8px 0;
-      font-size: 12px;
+      padding: 6px 8px;
+      margin: 6px 0;
+      font-size: 11px;
       color: #c62828;
     }
     
@@ -288,10 +334,23 @@
       background: #e8f5e9;
       border: 1px solid #4caf50;
       border-radius: 4px;
-      padding: 8px;
-      margin: 8px 0;
-      font-size: 12px;
+      padding: 6px 8px;
+      margin: 6px 0;
+      font-size: 11px;
       color: #2e7d32;
+    }
+    
+    .hint {
+      font-size: 11px;
+      color: #666;
+      margin-bottom: 8px;
+    }
+    
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 4px;
     }
   </style>
 </head>
@@ -308,29 +367,28 @@
         <div class="step-title">Extract Household</div>
         <div class="step-status" id="step1Status"></div>
       </div>
-      <div id="step1Content">
-        <p style="color: #666; margin-bottom: 12px;">
-          Navigate to a census or record on FamilySearch or Ancestry.
-        </p>
-        <button id="extractBtn">Extract Household Members</button>
-        <div id="extractionResult" style="margin-top: 12px;"></div>
-      </div>
+      <p class="hint">Navigate to a FamilySearch or Ancestry record, then extract.</p>
+      <button id="extractBtn">Extract Household Members</button>
+      <div id="extractionResult"></div>
     </div>
     
     <!-- Step 2: Match -->
     <div class="step" id="step2">
       <div class="step-header">
         <div class="step-number" id="step2Number">2</div>
-        <div class="step-title">Review & Confirm Matches</div>
+        <div class="step-title">Match & Confirm Profiles</div>
         <div class="step-status" id="step2Status"></div>
       </div>
-      <div id="step2Content">
-        <div class="info-box" id="matchInfo" style="display: none;"></div>
-        <div class="member-list" id="memberList"></div>
-        <div class="button-group">
-          <button id="recalculateBtn" class="secondary">Recalculate Matches</button>
-          <button id="confirmAllBtn">Confirm All Matches</button>
+      <div id="matchInfo" class="info-box" style="display: none;"></div>
+      <p class="hint">Enter WikiTree IDs or mark as new. Confirm each before applying.</p>
+      <div class="member-list" id="memberList">
+        <div style="padding: 20px; text-align: center; color: #666;">
+          Extract household first
         </div>
+      </div>
+      <div class="button-group">
+        <button id="recalculateBtn" class="secondary">Recalculate</button>
+        <button id="confirmAllBtn">Confirm All</button>
       </div>
     </div>
     
@@ -341,20 +399,16 @@
         <div class="step-title">Apply Citations</div>
         <div class="step-status" id="step3Status"></div>
       </div>
-      <div id="step3Content">
-        <label style="display: block; margin-bottom: 4px; font-weight: 500;">Change Note:</label>
-        <input type="text" class="change-note" id="changeNote" placeholder="Added source citation">
-        <button id="applyBtn" style="margin-top: 12px;">Apply Citations to Matched Profiles</button>
-        
-        <div class="progress" id="progressSection" style="display: none;">
-          <div class="progress-bar">
-            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
-          </div>
-          <div class="progress-text" id="progressText">Processing...</div>
+      <label>Change Note:</label>
+      <input type="text" class="change-note" id="changeNote" placeholder="Added source citation">
+      <button id="applyBtn" style="margin-top: 10px;">Apply to Confirmed Profiles</button>
+      <div class="progress" id="progressSection" style="display: none;">
+        <div class="progress-bar">
+          <div class="progress-fill" id="progressFill" style="width: 0%"></div>
         </div>
-        
-        <div id="resultsSection" style="margin-top: 12px;"></div>
+        <div class="progress-text" id="progressText">Processing...</div>
       </div>
+      <div id="resultsSection"></div>
     </div>
   </div>
 

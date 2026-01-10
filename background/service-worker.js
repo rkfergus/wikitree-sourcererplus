@@ -1,4 +1,3 @@
-
 // Main orchestration logic
 class BulkSourcerController {
   constructor() {
@@ -6,83 +5,20 @@ class BulkSourcerController {
     this.setupMessageHandlers();
   }
 
-  // Add this method to BulkSourcerController class
-async requestCitationFromSourcer(tabId) {
-  try {
-    // First, check if WikiTree Sourcer is installed
-    // You'll need to replace this with the actual extension ID from WikiTree Sourcer
-    const WIKITREE_SOURCER_ID = 'YOUR_WIKITREE_SOURCER_EXTENSION_ID_HERE';
-    
-    // Try to send a message to WikiTree Sourcer
-    const response = await chrome.runtime.sendMessage(
-      WIKITREE_SOURCER_ID,
-      {
-        action: 'buildCitation',
-        tabId: tabId
-      }
-    );
-    
-    if (response && response.citation) {
-      console.log('Got citation from WikiTree Sourcer:', response.citation);
-      return response.citation;
-    }
-  } catch (err) {
-    console.log('WikiTree Sourcer not available or not responding:', err);
-  }
-  
-  return null;
-}
-
-// Update extractHousehold method
-async extractHousehold(tabId) {
-  try {
-    // First, try to get citation from WikiTree Sourcer
-    const sourcerCitation = await this.requestCitationFromSourcer(tabId);
-    
-    // Inject and run extraction
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['content/extractor.js']
-    });
-    
-    const [result] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => {
-        if (typeof window.bulkSourcerExtract === 'function') {
-          return window.bulkSourcerExtract();
-        }
-        return null;
-      }
-    });
-    
-    const extractedData = result?.result;
-    if (extractedData && sourcerCitation) {
-      extractedData.citation = sourcerCitation;
-    }
-    
-    return extractedData;
-  } catch (err) {
-    console.error('Extraction error:', err);
-    throw new Error(`Failed to extract: ${err.message}`);
-  }
-}
-
   setupMessageHandlers() {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      console.log('Received message:', message.action, sender);
       this.handleMessage(message, sender).then(sendResponse).catch(err => {
         console.error('Message handler error:', err);
         sendResponse({ error: err.message });
       });
-      return true; // Keep channel open for async response
+      return true;
     });
   }
 
   async handleMessage(message, sender) {
-    console.log('Received message:', message.action, sender);
-    
     switch (message.action) {
       case 'extractHousehold':
-        // Get the active tab since sender.tab is undefined from popup
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!activeTab) {
           throw new Error('No active tab found');
@@ -92,7 +28,13 @@ async extractHousehold(tabId) {
       case 'startBulkSession':
         return this.startBulkSession(message.data);
       
+      case 'recalculateMatches':
+        return this.recalculateMatches(message.confirmedMatches, message.manualEntries);
+      
       case 'applyAllCitations':
+        if (message.session) {
+          this.currentSession = message.session;
+        }
         return this.applyAllCitations();
       
       case 'searchWikiTreeProfile':
@@ -105,21 +47,25 @@ async extractHousehold(tabId) {
         this.currentSession = null;
         return { success: true };
       
+      case 'updateSession':
+        if (message.session) {
+          this.currentSession = message.session;
+        }
+        return { session: this.currentSession };
+      
       default:
         console.warn('Unknown action:', message.action);
-        return { error: 'Unknown action' };
+        return { error: `Unknown action: ${message.action}` };
     }
   }
 
   async extractHousehold(tabId) {
     try {
-      // First, inject the extraction script if not already present
       await chrome.scripting.executeScript({
         target: { tabId },
         files: ['content/extractor.js']
       });
       
-      // Then run the extraction
       const [result] = await chrome.scripting.executeScript({
         target: { tabId },
         func: () => {
@@ -137,94 +83,310 @@ async extractHousehold(tabId) {
     }
   }
 
+  async detectOpenWikiTreeProfiles() {
+    try {
+      // Find all WikiTree profile tabs
+      const tabs = await chrome.tabs.query({ url: 'https://www.wikitree.com/wiki/*' });
+      console.log('Found WikiTree tabs:', tabs.length);
+      
+      if (tabs.length === 0) {
+        return null;
+      }
+
+      // Try each tab to find one with a profile
+      for (const tab of tabs) {
+        try {
+          // Inject the family extractor
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['content/wikitree-family-extractor.js']
+          });
+          
+          // Run extraction
+          const [result] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              if (typeof window.extractWikiTreeFamily === 'function') {
+                return window.extractWikiTreeFamily();
+              }
+              return null;
+            }
+          });
+          
+          console.log('WikiTree extraction result:', result?.result);
+          
+          if (result?.result?.currentProfile) {
+            return result.result;
+          }
+        } catch (tabErr) {
+          console.log('Error extracting from tab:', tab.id, tabErr);
+        }
+      }
+      
+      return null;
+    } catch (err) {
+      console.error('Error detecting WikiTree profiles:', err);
+      return null;
+    }
+  }
+
   async startBulkSession(data) {
-    const { sourceUrl, sourceType, householdMembers, citation, censusYear } = data;
+    const { sourceUrl, sourceType, householdMembers, citation, recordTitle, changeNote } = data;
+    
+    console.log('Starting bulk session with', householdMembers.length, 'members');
+    
+    // Check for open WikiTree profile
+    const familyData = await this.detectOpenWikiTreeProfiles();
+    console.log('Detected family data:', familyData);
     
     this.currentSession = {
       id: Date.now(),
       sourceUrl,
       sourceType,
       citation,
+      recordTitle,
       members: householdMembers.map((member, index) => ({
         ...member,
         id: member.id || `member-${index}`,
         wikitreeId: null,
-        matchStatus: 'pending',
+        matchStatus: 'unmatched',
         matchConfidence: 0,
-        citationApplied: false
+        confirmed: false,
+        citationApplied: false,
+        possibleMatches: []
       })),
-      changeNote: this.generateChangeNote(sourceType, data),
-      status: 'matching'
+      changeNote: changeNote || this.generateChangeNote(sourceType, data),
+      status: 'matching',
+      baseProfile: familyData?.currentProfile || null,
+      familyMembers: familyData?.familyMembers || []
     };
 
-    // Auto-match profiles
-    await this.autoMatchProfiles();
+    // Run initial matching
+    await this.runMatching();
+    
+    this.currentSession.status = 'ready';
     
     return { session: this.currentSession };
   }
 
-  buildFallbackCitation(url, sourceType, year) {
-    // Fallback citation builder if WikiTree Sourcer isn't available
-    const date = new Date().toLocaleDateString('en-US', { 
-      year: 'numeric', 
-      month: 'long', 
-      day: 'numeric' 
-    });
+  async recalculateMatches(confirmedMatches = {}, manualEntries = {}) {
+    if (!this.currentSession) {
+      throw new Error('No active session');
+    }
     
-    const siteName = url.includes('familysearch') ? 'FamilySearch' : 
-                     url.includes('ancestry') ? 'Ancestry.com' : 'Unknown Source';
+    console.log('Recalculating matches with:', confirmedMatches, manualEntries);
     
-    const typeLabels = {
-      census: `${year || ''} Census`,
-      birth: 'Birth Record',
-      death: 'Death Record',
-      marriage: 'Marriage Record',
-      unknown: 'Historical Record'
-    };
-    
-    const recordType = typeLabels[sourceType] || typeLabels.unknown;
-    
-    return `* '''${recordType}''': ${siteName}, [${url} ${recordType}]. Accessed ${date}.`;
-  }
-
-  async autoMatchProfiles() {
-    // Simplified matching for testing
-    for (const member of this.currentSession.members) {
-      try {
-        const matches = await this.searchWikiTreeProfile(member);
-        
-        if (matches.length === 1 && matches[0].confidence > 0.8) {
-          member.wikitreeId = matches[0].id;
-          member.matchStatus = 'matched';
-          member.matchConfidence = matches[0].confidence;
-          member.possibleMatches = matches;
-        } else if (matches.length > 0) {
-          member.possibleMatches = matches;
-          member.matchStatus = 'manual';
-        } else {
-          member.matchStatus = 'create_new';
-          member.possibleMatches = [];
-        }
-      } catch (err) {
-        console.error('Match error for', member.name, err);
-        member.matchStatus = 'manual';
-        member.possibleMatches = [];
+    // Apply manual entries first
+    for (const [memberId, data] of Object.entries(manualEntries)) {
+      const member = this.currentSession.members.find(m => m.id === memberId);
+      if (member) {
+        member.wikitreeId = data.wikitreeId;
+        member.matchStatus = data.wikitreeId ? 'manual' : 'create_new';
+        member.confirmed = data.confirmed || false;
       }
     }
     
-    this.currentSession.status = 'ready';
+    // Check if any confirmed match gives us a base profile we didn't have
+    if (!this.currentSession.baseProfile) {
+      for (const [memberId, wikitreeId] of Object.entries(confirmedMatches)) {
+        if (wikitreeId) {
+          // Try to fetch family data for this profile
+          const familyData = await this.fetchFamilyFromAPI(wikitreeId);
+          if (familyData && familyData.length > 0) {
+            this.currentSession.baseProfile = wikitreeId;
+            this.currentSession.familyMembers = familyData;
+            console.log('Found new base profile:', wikitreeId, 'with', familyData.length, 'family members');
+            break;
+          }
+        }
+      }
+    }
+    
+    // Re-run matching for non-confirmed members
+    await this.runMatching(confirmedMatches);
+    
+    return { session: this.currentSession };
+  }
+
+  async fetchFamilyFromAPI(wikitreeId) {
+    try {
+      const response = await fetch(
+        `https://api.wikitree.com/api.php?action=getPerson&key=${wikitreeId}&fields=Name,FirstName,LastNameAtBirth,LastNameCurrent,BirthDate,Parents,Children,Spouses,Siblings`
+      );
+      const data = await response.json();
+      
+      if (!data || !data[0] || !data[0].person) {
+        return [];
+      }
+      
+      const person = data[0].person;
+      const familyMembers = [];
+      
+      // Add self
+      familyMembers.push({
+        wikitreeId: person.Name,
+        relation: 'Self',
+        firstName: person.FirstName,
+        lastName: person.LastNameAtBirth || person.LastNameCurrent,
+        birthDate: person.BirthDate
+      });
+      
+      // Add parents
+      if (person.Parents) {
+        for (const parent of Object.values(person.Parents)) {
+          familyMembers.push({
+            wikitreeId: parent.Name,
+            relation: 'Parent',
+            firstName: parent.FirstName,
+            lastName: parent.LastNameAtBirth || parent.LastNameCurrent,
+            birthDate: parent.BirthDate
+          });
+        }
+      }
+      
+      // Add spouse(s)
+      if (person.Spouses) {
+        for (const spouse of Object.values(person.Spouses)) {
+          familyMembers.push({
+            wikitreeId: spouse.Name,
+            relation: 'Spouse',
+            firstName: spouse.FirstName,
+            lastName: spouse.LastNameAtBirth || spouse.LastNameCurrent,
+            birthDate: spouse.BirthDate
+          });
+        }
+      }
+      
+      // Add children
+      if (person.Children) {
+        for (const child of Object.values(person.Children)) {
+          familyMembers.push({
+            wikitreeId: child.Name,
+            relation: 'Child',
+            firstName: child.FirstName,
+            lastName: child.LastNameAtBirth || child.LastNameCurrent,
+            birthDate: child.BirthDate
+          });
+        }
+      }
+      
+      // Add siblings
+      if (person.Siblings) {
+        for (const sibling of Object.values(person.Siblings)) {
+          familyMembers.push({
+            wikitreeId: sibling.Name,
+            relation: 'Sibling',
+            firstName: sibling.FirstName,
+            lastName: sibling.LastNameAtBirth || sibling.LastNameCurrent,
+            birthDate: sibling.BirthDate
+          });
+        }
+      }
+      
+      return familyMembers;
+    } catch (err) {
+      console.error('Error fetching family from API:', err);
+      return [];
+    }
+  }
+
+  async runMatching(confirmedMatches = {}) {
+    for (const member of this.currentSession.members) {
+      // Skip if already confirmed
+      if (confirmedMatches[member.id] || member.confirmed) {
+        if (confirmedMatches[member.id]) {
+          member.wikitreeId = confirmedMatches[member.id];
+          member.matchStatus = member.wikitreeId ? 'matched' : 'create_new';
+          member.confirmed = true;
+        }
+        continue;
+      }
+      
+      let bestMatch = null;
+      let bestConfidence = 0;
+      const possibleMatches = [];
+      
+      // Try family matching first
+      if (this.currentSession.familyMembers && this.currentSession.familyMembers.length > 0) {
+        for (const familyMember of this.currentSession.familyMembers) {
+          const score = this.calculateFamilyMatchScore(member, familyMember);
+          
+          if (score > 0.3) { // Lower threshold to show as possible match
+            possibleMatches.push({
+              id: familyMember.wikitreeId,
+              displayName: `${familyMember.firstName || ''} ${familyMember.lastName || ''}`.trim(),
+              confidence: score,
+              source: 'family',
+              relation: familyMember.relation
+            });
+            
+            if (score > bestConfidence) {
+              bestConfidence = score;
+              bestMatch = familyMember.wikitreeId;
+            }
+          }
+        }
+      }
+      
+      // Also try API search for additional matches
+      try {
+        const apiMatches = await this.searchWikiTreeProfile(member);
+        for (const match of apiMatches) {
+          // Avoid duplicates
+          if (!possibleMatches.some(p => p.id === match.id)) {
+            possibleMatches.push({
+              ...match,
+              source: 'api'
+            });
+          }
+        }
+      } catch (err) {
+        console.log('API search error for', member.name, err);
+      }
+      
+      // Sort by confidence
+      possibleMatches.sort((a, b) => b.confidence - a.confidence);
+      
+      // Set match status
+      member.possibleMatches = possibleMatches;
+      
+      if (bestConfidence > 0.8) {
+        member.wikitreeId = bestMatch;
+        member.matchStatus = 'matched';
+        member.matchConfidence = bestConfidence;
+        member.matchSource = 'family';
+      } else if (possibleMatches.length > 0 && possibleMatches[0].confidence > 0.5) {
+        member.wikitreeId = possibleMatches[0].id;
+        member.matchStatus = 'likely';
+        member.matchConfidence = possibleMatches[0].confidence;
+        member.matchSource = possibleMatches[0].source;
+      } else if (possibleMatches.length > 0) {
+        member.matchStatus = 'manual';
+        member.wikitreeId = null;
+      } else {
+        member.matchStatus = 'create_new';
+        member.wikitreeId = null;
+      }
+    }
   }
 
   async searchWikiTreeProfile(person) {
+    if (!person.firstName && !person.lastName) {
+      return [];
+    }
+    
     const searchParams = new URLSearchParams({
       action: 'searchPerson',
       fields: 'Id,Name,BirthDate,DeathDate,BirthLocation,FirstName,LastNameAtBirth,LastNameCurrent',
       FirstName: person.firstName || '',
       LastName: person.lastName || '',
-      BirthDate: person.birthYear ? String(person.birthYear) : '',
       limit: '10',
       format: 'json'
     });
+    
+    if (person.birthYear) {
+      searchParams.set('BirthDate', String(person.birthYear));
+    }
 
     try {
       const response = await fetch(
@@ -232,7 +394,6 @@ async extractHousehold(tabId) {
       );
       const data = await response.json();
       
-      // WikiTree API returns results in a specific format
       const matches = data[0]?.matches || data.matches || [];
       
       return matches.map(match => ({
@@ -242,7 +403,7 @@ async extractHousehold(tabId) {
         deathDate: match.DeathDate,
         birthLocation: match.BirthLocation,
         confidence: this.calculateMatchConfidence(person, match)
-      }));
+      })).filter(m => m.confidence > 0.3);
     } catch (err) {
       console.error('WikiTree API error:', err);
       return [];
@@ -255,38 +416,125 @@ async extractHousehold(tabId) {
 
     if (person.firstName && match.FirstName) {
       factors++;
-      if (this.fuzzyMatch(person.firstName, match.FirstName) > 0.8) {
-        score += 1;
-      }
+      const similarity = this.fuzzyMatch(person.firstName, match.FirstName);
+      score += similarity;
     }
 
     const matchLastName = match.LastNameAtBirth || match.LastNameCurrent || '';
     if (person.lastName && matchLastName) {
       factors++;
-      if (this.fuzzyMatch(person.lastName, matchLastName) > 0.8) {
-        score += 1;
-      }
+      const similarity = this.fuzzyMatch(person.lastName, matchLastName);
+      score += similarity;
     }
 
     if (person.birthYear && match.BirthDate) {
       factors++;
-      const matchYear = match.BirthDate.split('-')[0];
-      if (matchYear && Math.abs(parseInt(person.birthYear) - parseInt(matchYear)) <= 2) {
-        score += 1;
+      const matchYear = parseInt(match.BirthDate.split('-')[0]);
+      if (!isNaN(matchYear)) {
+        const yearDiff = Math.abs(person.birthYear - matchYear);
+        if (yearDiff <= 1) score += 1;
+        else if (yearDiff <= 3) score += 0.7;
+        else if (yearDiff <= 5) score += 0.4;
       }
     }
 
     return factors > 0 ? score / factors : 0;
   }
 
+  calculateFamilyMatchScore(householdMember, familyMember) {
+    let score = 0;
+    let factors = 0;
+    
+    // Match relationship
+    if (householdMember.relationship && familyMember.relation) {
+      factors++;
+      const hRel = householdMember.relationship.toLowerCase();
+      const fRel = familyMember.relation.toLowerCase();
+      
+      const relationMatches = {
+        'head': ['self'],
+        'wife': ['spouse'],
+        'husband': ['spouse'],
+        'son': ['child'],
+        'daughter': ['child'],
+        'mother': ['parent'],
+        'father': ['parent'],
+        'brother': ['sibling'],
+        'sister': ['sibling']
+      };
+      
+      if (hRel === fRel || 
+          (relationMatches[hRel] && relationMatches[hRel].includes(fRel))) {
+        score += 1;
+      } else if (fRel === 'child' && (hRel.includes('son') || hRel.includes('daughter'))) {
+        score += 1;
+      }
+    }
+    
+    // Match names
+    if (householdMember.firstName && familyMember.firstName) {
+      factors++;
+      score += this.fuzzyMatch(householdMember.firstName, familyMember.firstName);
+    }
+    
+    if (householdMember.lastName && familyMember.lastName) {
+      factors++;
+      score += this.fuzzyMatch(householdMember.lastName, familyMember.lastName);
+    }
+    
+    // Match birth year
+    if (householdMember.birthYear && familyMember.birthDate) {
+      factors++;
+      const familyYear = parseInt(familyMember.birthDate.substring(0, 4));
+      if (!isNaN(familyYear)) {
+        const yearDiff = Math.abs(householdMember.birthYear - familyYear);
+        if (yearDiff <= 1) score += 1;
+        else if (yearDiff <= 3) score += 0.7;
+        else if (yearDiff <= 5) score += 0.4;
+      }
+    }
+    
+    return factors > 0 ? score / factors : 0;
+  }
+
   fuzzyMatch(str1, str2) {
+    if (!str1 || !str2) return 0;
+    
     const s1 = str1.toLowerCase().trim();
     const s2 = str2.toLowerCase().trim();
     
     if (s1 === s2) return 1;
     if (s1.includes(s2) || s2.includes(s1)) return 0.9;
     
-    // Simple Levenshtein
+    // Check if one is a nickname/abbreviation of the other
+    const nicknames = {
+      'william': ['will', 'bill', 'billy', 'wm'],
+      'elizabeth': ['eliza', 'beth', 'betty', 'liz', 'lizzie'],
+      'james': ['jim', 'jimmy', 'jas'],
+      'john': ['jack', 'johnny', 'jno'],
+      'robert': ['rob', 'bob', 'bobby'],
+      'richard': ['rick', 'dick'],
+      'margaret': ['maggie', 'meg', 'peggy', 'marge'],
+      'catherine': ['kate', 'katie', 'kitty', 'cathy'],
+      'thomas': ['tom', 'tommy', 'thos'],
+      'henry': ['harry', 'hal'],
+      'edward': ['ed', 'eddie', 'ted', 'teddy', 'ned'],
+      'charles': ['charlie', 'chuck', 'chas'],
+      'joseph': ['joe', 'joey', 'jos'],
+      'george': ['geo'],
+      'samuel': ['sam', 'sammy', 'saml'],
+      'loveday': ['lovedy'] // From your example
+    };
+    
+    for (const [full, nicks] of Object.entries(nicknames)) {
+      if ((s1 === full && nicks.includes(s2)) || 
+          (s2 === full && nicks.includes(s1)) ||
+          (nicks.includes(s1) && nicks.includes(s2))) {
+        return 0.85;
+      }
+    }
+    
+    // Levenshtein distance
     const matrix = [];
     for (let i = 0; i <= s1.length; i++) {
       matrix[i] = [i];
@@ -310,6 +558,10 @@ async extractHousehold(tabId) {
   }
 
   generateChangeNote(sourceType, data) {
+    if (data.recordTitle) {
+      return `Added ${data.recordTitle} source`;
+    }
+    
     const year = data.censusYear || '';
     const templates = {
       census: `Added ${year} Census source`.trim(),
@@ -329,54 +581,82 @@ async extractHousehold(tabId) {
     this.currentSession.status = 'applying';
     const results = [];
 
-    const membersToProcess = this.currentSession.members.filter(
-      m => m.wikitreeId && (m.matchStatus === 'matched' || m.matchStatus === 'manual')
+    // Process confirmed matches with WikiTree IDs
+    const toUpdate = this.currentSession.members.filter(
+      m => m.confirmed && m.wikitreeId && m.matchStatus !== 'create_new'
+    );
+    
+    // Process confirmed new profiles
+    const toCreate = this.currentSession.members.filter(
+      m => m.confirmed && m.matchStatus === 'create_new'
     );
 
-    for (const member of membersToProcess) {
+    console.log('Applying to', toUpdate.length, 'existing profiles');
+    console.log('Creating', toCreate.length, 'new profiles');
+
+    // Update existing profiles
+    for (const member of toUpdate) {
       const result = await this.applyCitationToProfile(member);
       results.push(result);
       member.citationApplied = result.success;
       
-      // Notify popup of progress
       chrome.runtime.sendMessage({ 
         action: 'citationProgress', 
         memberId: member.id,
         success: result.success 
-      }).catch(() => {}); // Ignore if popup closed
+      }).catch(() => {});
       
-      // Delay to avoid rate limiting
-      await this.delay(1000);
+      await this.delay(1500);
     }
 
-    // Handle create_new profiles
-    const newProfiles = this.currentSession.members.filter(m => m.matchStatus === 'create_new');
-    for (const member of newProfiles) {
+    // Create new profiles
+    for (const member of toCreate) {
       const result = await this.openCreateProfileForm(member);
       results.push(result);
+      
+      chrome.runtime.sendMessage({ 
+        action: 'citationProgress', 
+        memberId: member.id,
+        success: result.success,
+        action_type: 'create'
+      }).catch(() => {});
     }
 
     this.currentSession.status = 'complete';
     return { results, session: this.currentSession };
   }
 
+  async getWikiTreeNumericId(wikitreeId) {
+    try {
+      const response = await fetch(
+        `https://api.wikitree.com/api.php?action=getPerson&key=${wikitreeId}&fields=Id`
+      );
+      const data = await response.json();
+      
+      if (data && data[0] && data[0].person) {
+        return data[0].person.Id;
+      }
+    } catch (err) {
+      console.error('Failed to get numeric ID for', wikitreeId, err);
+    }
+    return null;
+  }
+
   async applyCitationToProfile(member) {
     try {
-          // Get numeric ID for the edit URL
-          const numericId = await this.getWikiTreeNumericId(member.wikitreeId);
-          if (!numericId) {
-            throw new Error(`Could not get numeric ID for ${member.wikitreeId}`);
-          }
-    
-    const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${numericId}`;
-    
-    const tab = await chrome.tabs.create({ url: editUrl, active: false });
-    
+      // Get numeric ID for the edit URL
+      const numericId = await this.getWikiTreeNumericId(member.wikitreeId);
+      if (!numericId) {
+        throw new Error(`Could not get numeric ID for ${member.wikitreeId}`);
+      }
+      
+      const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${numericId}`;
+      console.log('Opening edit URL:', editUrl);
+      
+      const tab = await chrome.tabs.create({ url: editUrl, active: false });
       
       await this.waitForTabLoad(tab.id);
-      
-      // Additional wait for page to fully render
-      await this.delay(500);
+      await this.delay(1000);
       
       const [result] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
@@ -397,9 +677,8 @@ async extractHousehold(tabId) {
           }
           
           bioTextarea.value = bioText;
-          
-          // Trigger change event so WikiTree knows it changed
           bioTextarea.dispatchEvent(new Event('change', { bubbles: true }));
+          bioTextarea.dispatchEvent(new Event('input', { bubbles: true }));
 
           const changeNoteInput = document.querySelector('input[name="wpSummary"]');
           if (changeNoteInput) {
@@ -417,14 +696,17 @@ async extractHousehold(tabId) {
         args: [this.currentSession.citation, this.currentSession.changeNote]
       });
       
-      // Wait for save to complete
       if (result?.result?.saved) {
         await this.delay(2000);
       }
       
       await chrome.tabs.remove(tab.id);
       
-      return { success: result?.result?.success || false, memberId: member.id };
+      return { 
+        success: result?.result?.success || false, 
+        memberId: member.id,
+        wikitreeId: member.wikitreeId
+      };
     } catch (err) {
       console.error('Failed to apply citation:', err);
       return { success: false, memberId: member.id, error: err.message };
@@ -432,18 +714,33 @@ async extractHousehold(tabId) {
   }
 
   async openCreateProfileForm(member) {
-    const params = new URLSearchParams({
-      'FirstName': member.firstName || '',
-      'LastNameAtBirth': member.lastName || '',
-      'BirthDate': member.birthYear ? String(member.birthYear) : '',
-      'BirthLocation': member.birthPlace || ''
-    });
+    const params = new URLSearchParams();
+    
+    if (member.firstName) params.set('FirstName', member.firstName);
+    if (member.middleName) params.set('MiddleName', member.middleName);
+    if (member.lastName) params.set('LastNameAtBirth', member.lastName);
+    if (member.birthYear) params.set('BirthDate', String(member.birthYear));
+    if (member.birthPlace) params.set('BirthLocation', member.birthPlace);
+    if (member.gender) {
+      const gender = member.gender.toLowerCase();
+      if (gender === 'm' || gender === 'male') {
+        params.set('Gender', 'Male');
+      } else if (gender === 'f' || gender === 'female') {
+        params.set('Gender', 'Female');
+      }
+    }
     
     const createUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=0&${params}`;
+    console.log('Opening create URL:', createUrl);
     
     await chrome.tabs.create({ url: createUrl, active: true });
     
-    return { success: true, action: 'create_new', memberId: member.id };
+    return { 
+      success: true, 
+      action: 'create_new', 
+      memberId: member.id,
+      name: member.name
+    };
   }
 
   waitForTabLoad(tabId) {
@@ -467,219 +764,8 @@ async extractHousehold(tabId) {
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
-
-  // Add these methods to BulkSourcerController class
-
-async detectCurrentWikiTreeProfile() {
-  // Check if any WikiTree profile page is open
-  const tabs = await chrome.tabs.query({ url: 'https://www.wikitree.com/wiki/*' });
-  
-  if (tabs.length > 0) {
-    // Use the first WikiTree tab found
-    const wikiTreeTab = tabs[0];
-    
-    // Inject family extractor
-    await chrome.scripting.executeScript({
-      target: { tabId: wikiTreeTab.id },
-      files: ['content/wikitree-family-extractor.js']
-    });
-    
-    // Extract family data
-    const [result] = await chrome.scripting.executeScript({
-      target: { tabId: wikiTreeTab.id },
-      func: () => window.extractWikiTreeFamily ? window.extractWikiTreeFamily() : null
-    });
-    
-    return result?.result;
-  }
-  
-  return null;
-}
-
-async enhancedProfileMatching(householdMembers, familyData) {
-  const matchedMembers = [];
-  
-  for (const member of householdMembers) {
-    let match = null;
-    let confidence = 0;
-    
-    // First, try to match with family members if we have family data
-    if (familyData && familyData.familyMembers) {
-      for (const familyMember of familyData.familyMembers) {
-        const matchScore = this.calculateFamilyMatchScore(member, familyMember);
-        
-        if (matchScore > confidence) {
-          confidence = matchScore;
-          match = {
-            wikitreeId: familyMember.wikitreeId,
-            source: 'family',
-            confidence: matchScore,
-            familyRelation: familyMember.relation
-          };
-        }
-      }
-    }
-    
-    // If high confidence match from family, use it
-    if (match && confidence > 0.8) {
-      member.wikitreeId = match.wikitreeId;
-      member.matchStatus = 'matched';
-      member.matchConfidence = confidence;
-      member.matchSource = 'family';
-    } else {
-      // Fall back to API search
-      const apiMatches = await this.searchWikiTreeProfile(member);
-      
-      if (apiMatches.length === 1 && apiMatches[0].confidence > 0.7) {
-        member.wikitreeId = apiMatches[0].id;
-        member.matchStatus = 'matched';
-        member.matchConfidence = apiMatches[0].confidence;
-        member.matchSource = 'api';
-      } else if (apiMatches.length > 0) {
-        member.possibleMatches = apiMatches;
-        member.matchStatus = 'manual';
-        
-        // If we had a family match with lower confidence, include it
-        if (match) {
-          member.possibleMatches.unshift({
-            id: match.wikitreeId,
-            displayName: `${match.wikitreeId} (from family group)`,
-            confidence: match.confidence,
-            source: 'family'
-          });
-        }
-      } else {
-        member.matchStatus = 'create_new';
-      }
-    }
-    
-    matchedMembers.push(member);
-  }
-  
-  return matchedMembers;
-}
-
-calculateFamilyMatchScore(householdMember, familyMember) {
-  let score = 0;
-  let factors = 0;
-  
-  // Match relationship
-  if (householdMember.relationship && familyMember.relation) {
-    factors++;
-    const hRel = householdMember.relationship.toLowerCase();
-    const fRel = familyMember.relation.toLowerCase();
-    
-    if (hRel === fRel || 
-        (hRel === 'head' && fRel === 'self') ||
-        (hRel === 'wife' && fRel === 'spouse') ||
-        (hRel === 'husband' && fRel === 'spouse') ||
-        (hRel === 'son' && fRel === 'child') ||
-        (hRel === 'daughter' && fRel === 'child')) {
-      score += 1;
-    }
-  }
-  
-  // Match names
-  if (householdMember.firstName && familyMember.firstName) {
-    factors++;
-    if (this.fuzzyMatch(householdMember.firstName, familyMember.firstName) > 0.8) {
-      score += 1;
-    }
-  }
-  
-  if (householdMember.lastName && familyMember.lastName) {
-    factors++;
-    if (this.fuzzyMatch(householdMember.lastName, familyMember.lastName) > 0.8) {
-      score += 1;
-    }
-  }
-  
-  // Match birth year if available
-  if (householdMember.birthYear && familyMember.birthDate) {
-    factors++;
-    const familyYear = parseInt(familyMember.birthDate.substring(0, 4));
-    if (Math.abs(householdMember.birthYear - familyYear) <= 2) {
-      score += 1;
-    }
-  }
-  
-  return factors > 0 ? score / factors : 0;
-}
-
-// Update startBulkSession to use enhanced matching
-async startBulkSession(data) {
-  const { sourceUrl, sourceType, householdMembers, citation, recordTitle } = data;
-  
-  // Check for open WikiTree profile
-  const familyData = await this.detectCurrentWikiTreeProfile();
-  
-  this.currentSession = {
-    id: Date.now(),
-    sourceUrl,
-    sourceType,
-    citation,
-    recordTitle,
-    members: householdMembers.map((member, index) => ({
-      ...member,
-      id: member.id || `member-${index}`,
-      wikitreeId: null,
-      matchStatus: 'pending',
-      matchConfidence: 0,
-      citationApplied: false
-    })),
-    changeNote: data.changeNote || this.generateChangeNote(sourceType, data),
-    status: 'matching',
-    baseProfile: familyData?.currentProfile || null
-  };
-
-  // If we found a WikiTree profile, mark the head of household
-  if (familyData?.currentProfile) {
-    // Try to identify head of household
-    const headMember = this.currentSession.members.find(m => 
-      m.relationship?.toLowerCase() === 'head' || 
-      m.relationship?.toLowerCase() === 'self' ||
-      (!m.relationship && this.currentSession.members.indexOf(m) === 0)
-    );
-    
-    if (headMember) {
-      headMember.wikitreeId = familyData.currentProfile;
-      headMember.matchStatus = 'matched';
-      headMember.matchConfidence = 1;
-      headMember.matchSource = 'current_tab';
-    }
-  }
-
-  // Enhanced matching with family data
-  this.currentSession.members = await this.enhancedProfileMatching(
-    this.currentSession.members,
-    familyData
-  );
-  
-  this.currentSession.status = 'ready';
-  
-  return { session: this.currentSession };
-}
-
-
-// Add this method to BulkSourcerController class
-async getWikiTreeNumericId(wikitreeId) {
-  try {
-    // Use WikiTree API to get the numeric ID
-    const response = await fetch(
-      `https://api.wikitree.com/api.php?action=getPerson&key=${wikitreeId}&fields=Id`
-    );
-    const data = await response.json();
-    
-    if (data && data[0] && data[0].person) {
-      return data[0].person.Id;
-    }
-  } catch (err) {
-    console.error('Failed to get numeric ID for', wikitreeId, err);
-  }
-  return null;
-}
-
 }
 
 // Initialize
 const controller = new BulkSourcerController();
+console.log('WikiTree Bulk Sourcer service worker initialized');
