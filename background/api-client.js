@@ -2,13 +2,12 @@
 export class WikiTreeAPI {
   constructor() {
     this.baseUrl = 'https://api.wikitree.com/api.php';
-    this.appId = 'Sourcerer+';
+    this.appId = 'WikiTree_Sourcerer_Plus';
     this.retryDelay = 2000;
     this.maxRetries = 3;
   }
 
   async apiCall(params, retries = this.maxRetries) {
-    // Always add appId
     params.appId = this.appId;
     
     const url = `${this.baseUrl}?${new URLSearchParams(params)}`;
@@ -66,12 +65,11 @@ export class WikiTreeAPI {
       const keys = wikitreeIds.join(',');
       console.log('Fetching nuclear families for:', keys);
       
-      // Use nuclear=1 to get parents, children, siblings, and spouses
       const data = await this.apiCall({
         action: 'getPeople',
         keys: keys,
-        fields: 'Id,Name,FirstName,LastNameAtBirth,LastNameCurrent,BirthDate,Father,Mother',
-        nuclear: '1'  // This is the key parameter!
+        fields: 'Id,Name,FirstName,LastNameAtBirth,LastNameCurrent,BirthDate,DeathDate,Father,Mother',
+        nuclear: '1'
       });
       
       if (!data?.[0]?.people) {
@@ -81,58 +79,65 @@ export class WikiTreeAPI {
       
       const allFamily = [];
       const seenIds = new Set();
+      const requestedIds = new Set(wikitreeIds);
       
-      // Process each person and their nuclear family
       for (const [personKey, person] of Object.entries(data[0].people)) {
         if (!person || !person.Name) continue;
         
-        // Determine relationship to original people
-        let relation = 'Self';
+        let relation = 'Related';
         
-        // Check if this person is related to one of the requested profiles
-        for (const requestedId of wikitreeIds) {
-          if (person.Name === requestedId) {
-            relation = 'Self';
-            break;
-          }
-          
-          const requestedPerson = data[0].people[requestedId];
-          if (requestedPerson) {
-            // Check if parent
-            if (person.Name === requestedPerson.Father || person.Name === requestedPerson.Mother) {
-              relation = 'Parent';
+        if (requestedIds.has(person.Name)) {
+          relation = 'Self';
+        } else {
+          // Determine relationship
+          for (const requestedId of wikitreeIds) {
+            const requestedPerson = data[0].people[requestedId];
+            if (!requestedPerson) continue;
+            
+            if (person.Name === requestedPerson.Father) {
+              relation = 'Father';
               break;
             }
-            
-            // Check if child (requested person is parent of this person)
+            if (person.Name === requestedPerson.Mother) {
+              relation = 'Mother';
+              break;
+            }
             if (requestedPerson.Name === person.Father || requestedPerson.Name === person.Mother) {
               relation = 'Child';
               break;
             }
-            
-            // Check if sibling (share parents)
             if ((person.Father && person.Father === requestedPerson.Father) ||
                 (person.Mother && person.Mother === requestedPerson.Mother)) {
-              relation = 'Sibling';
-              break;
+              if (!requestedIds.has(person.Name)) {
+                relation = 'Sibling';
+                break;
+              }
             }
-            
-            // If none of above, might be spouse (nuclear includes spouses)
-            if (relation === 'Self' && person.Name !== requestedId) {
-              relation = 'Spouse';
-            }
+          }
+          
+          if (relation === 'Related') {
+            // Likely a spouse
+            relation = 'Spouse';
           }
         }
         
         if (!seenIds.has(person.Name)) {
           seenIds.add(person.Name);
+          
+          // Parse birth/death years
+          const birthYear = person.BirthDate ? person.BirthDate.substring(0, 4) : '';
+          const deathYear = person.DeathDate ? person.DeathDate.substring(0, 4) : '';
+          
           allFamily.push({
             wikitreeId: person.Name,
             numericId: person.Id,
             relation: relation,
             firstName: person.FirstName || '',
             lastName: person.LastNameAtBirth || person.LastNameCurrent || '',
-            birthDate: person.BirthDate || ''
+            birthDate: person.BirthDate || '',
+            deathDate: person.DeathDate || '',
+            birthYear: birthYear,
+            deathYear: deathYear
           });
         }
       }

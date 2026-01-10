@@ -1,3 +1,4 @@
+
 // Member list rendering and interactions
 class MemberListManager {
   constructor() {
@@ -41,8 +42,8 @@ class MemberListManager {
     if (member.birthYear) details.push(`b.${member.birthYear}`);
     
     const statusBadge = this.getStatusBadge(member.matchStatus);
+    const hasCitation = !!member.citation;
     
-    // Lock button SVGs
     const lockSvg = `
       <svg class="lock-closed" viewBox="0 0 24 24" fill="currentColor">
         <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
@@ -58,6 +59,9 @@ class MemberListManager {
         <div class="member-details">${details.join(' • ')}</div>
       </div>
       <span class="status-badge ${member.matchStatus}">${statusBadge}</span>
+      <span class="citation-status ${hasCitation ? 'has-citation' : 'no-citation'}" title="${hasCitation ? 'Has citation' : 'No citation'}">
+        ${hasCitation ? '✓' : '!'}
+      </span>
       <div class="member-controls">
         ${this.getControlsHtml(member)}
         <button class="btn-lock ${member.locked ? 'locked' : ''}"
@@ -74,12 +78,20 @@ class MemberListManager {
 
   getControlsHtml(member) {
     if (member.matchStatus === 'new' && !member.locked) {
-      // Show parent selector for new profiles
+      // Show relationship selector and parent selector for new profiles
       return `
         <select class="match-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
           ${this.getMatchOptions(member)}
         </select>
-        <select class="new-parent-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+        <select class="relation-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+          <option value="child" ${member.newProfileRelation === 'child' ? 'selected' : ''}>child</option>
+          <option value="sibling" ${member.newProfileRelation === 'sibling' ? 'selected' : ''}>sibling</option>
+          <option value="spouse" ${member.newProfileRelation === 'spouse' ? 'selected' : ''}>spouse</option>
+          <option value="father" ${member.newProfileRelation === 'father' ? 'selected' : ''}>father</option>
+          <option value="mother" ${member.newProfileRelation === 'mother' ? 'selected' : ''}>mother</option>
+        </select>
+        <select class="parent-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+          <option value="">of...</option>
           ${this.getParentOptions(member)}
         </select>
       `;
@@ -102,19 +114,21 @@ class MemberListManager {
 
   getMatchOptions(member) {
     let options = '<option value="">-- Select --</option>';
-    options += '<option value="__NEW__">+ Create New Profile</option>';
+    options += '<option value="__NEW__"' + (member.matchStatus === 'new' ? ' selected' : '') + '>+ Create New Profile</option>';
     
-    // Only add possible matches if confidence > 0.7
-    const goodMatches = (member.possibleMatches || []).filter(m => m.confidence > 0.7);
+    // Add possible matches with full info
+    const goodMatches = (member.possibleMatches || []).filter(m => m.confidence > 0.5);
     if (goodMatches.length > 0) {
       goodMatches.forEach(match => {
         const selected = member.wikitreeId === match.id ? 'selected' : '';
         const conf = Math.round(match.confidence * 100);
-        options += `<option value="${match.id}" data-numeric="${match.numericId || ''}" ${selected}>${match.id} (${conf}%)</option>`;
+        const years = this.formatYears(match.birthYear, match.deathYear);
+        const label = `${match.firstName} ${match.lastName} ${years} [${match.relation}] (${conf}%)`;
+        options += `<option value="${match.id}" data-numeric="${match.numericId || ''}" ${selected}>${label}</option>`;
       });
     }
     
-    // Add all family members
+    // Add all family members with full info
     if (this.allFamily.length > 0) {
       const matchIds = new Set(goodMatches.map(m => m.id));
       const otherFamily = this.allFamily.filter(fm => !matchIds.has(fm.wikitreeId));
@@ -123,40 +137,39 @@ class MemberListManager {
         options += '<optgroup label="All Family">';
         otherFamily.forEach(fm => {
           const selected = member.wikitreeId === fm.wikitreeId ? 'selected' : '';
-          options += `<option value="${fm.wikitreeId}" data-numeric="${fm.numericId || ''}" ${selected}>${fm.wikitreeId}</option>`;
+          const years = this.formatYears(fm.birthYear, fm.deathYear);
+          const label = `${fm.firstName} ${fm.lastName} ${years} [${fm.relation}]`;
+          options += `<option value="${fm.wikitreeId}" data-numeric="${fm.numericId || ''}" ${selected}>${label}</option>`;
         });
         options += '</optgroup>';
       }
     }
     
-    if (member.matchStatus === 'new') {
-      options = options.replace('value="__NEW__"', 'value="__NEW__" selected');
-    }
-    
     return options;
   }
 
+  formatYears(birthYear, deathYear) {
+    if (!birthYear && !deathYear) return '';
+    const b = birthYear || '?';
+    const d = deathYear || '';
+    return d ? `(${b}-${d})` : `(${b}-)`;
+  }
+
   getParentOptions(member) {
-    let options = '<option value="">-- Select parent --</option>';
+    let options = '';
     
-    // Determine relationship type
-    const rel = member.relationship?.toLowerCase() || '';
-    let relationshipType = 'child';
-    
-    if (rel.includes('wife') || rel.includes('husband') || rel.includes('spouse')) {
-      relationshipType = 'spouse';
-    } else if (rel.includes('father')) {
-      relationshipType = 'father';
-    } else if (rel.includes('mother')) {
-      relationshipType = 'mother';
-    }
-    
-    // Add locked profiles as options
     this.lockedProfiles.forEach(profile => {
       const selected = member.newProfileParent === profile.id ? 'selected' : '';
-      options += `<option value="${profile.id}" data-rel="${relationshipType}" ${selected}>
-        ${relationshipType} of ${profile.id}
-      </option>`;
+      options += `<option value="${profile.id}" ${selected}>${profile.id}</option>`;
+    });
+    
+    // Also add all family members as potential parents
+    this.allFamily.forEach(fm => {
+      if (!this.lockedProfiles.some(p => p.id === fm.wikitreeId)) {
+        const selected = member.newProfileParent === fm.wikitreeId ? 'selected' : '';
+        const label = `${fm.wikitreeId}`;
+        options += `<option value="${fm.wikitreeId}" ${selected}>${label}</option>`;
+      }
     });
     
     return options;
@@ -187,13 +200,17 @@ class MemberListManager {
       });
     }
     
-    const parentSelectEl = div.querySelector('.new-parent-select');
+    const relationSelectEl = div.querySelector('.relation-select');
+    if (relationSelectEl) {
+      relationSelectEl.addEventListener('change', (e) => {
+        window.memberListCallbacks?.onSetRelation?.(member.id, e.target.value);
+      });
+    }
+    
+    const parentSelectEl = div.querySelector('.parent-select');
     if (parentSelectEl) {
       parentSelectEl.addEventListener('change', (e) => {
-        const option = e.target.selectedOptions[0];
-        const parentId = e.target.value;
-        const relation = option?.dataset?.rel || 'child';
-        window.memberListCallbacks?.onSetNewParent?.(member.id, parentId, relation);
+        window.memberListCallbacks?.onSetParent?.(member.id, e.target.value);
       });
     }
     
@@ -205,8 +222,7 @@ class MemberListManager {
         typingTimer = setTimeout(() => {
           const value = e.target.value.trim();
           window.memberListCallbacks?.onSetMatch?.(member.id, value, null);
-          if (value && selectEl) selectEl.value = value;
-        }, 500);
+        }, 300);
       });
     }
     
