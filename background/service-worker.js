@@ -77,7 +77,7 @@ class BulkSourcerController {
     // Inject bridge script
     await chrome.scripting.executeScript({
       target: { tabId: activeTab.id },
-      files: ['content/wikit ree-sourcer-bridge.js']
+      files: ['content/wikitree-sourcer-bridge.js']
     });
     
     // Try to get citation from WikiTree Sourcer
