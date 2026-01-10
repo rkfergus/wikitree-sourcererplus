@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "WikiTree Bulk Sourcer",
-  "version": "1.0.0",
+  "version": "1.0.2.1",
   "description": "Bulk add source citations to WikiTree profiles",
   "permissions": [
     "activeTab",
     "storage",
     "scripting",
-    "tabs"
+    "tabs",
+    "management"
   ],
   "host_permissions": [
     "https://www.wikitree.com/*",
@@ -16,12 +17,7 @@
     "https://www.ancestry.co.uk/*"
   ],
   "action": {
-    "default_popup": "popup/popup.html",
-    "default_icon": {
-      "16": "icons/icon16.png",
-      "48": "icons/icon48.png",
-      "128": "icons/icon128.png"
-    }
+    "default_popup": "popup/popup.html"
   },
   "background": {
     "service_worker": "background/service-worker.js",
@@ -35,10 +31,9 @@
     {
       "matches": ["https://www.ancestry.com/*", "https://www.ancestry.co.uk/*"],
       "js": ["content/ancestry-extractor.js"]
-    },
-    {
-      "matches": ["https://www.wikitree.com/*"],
-      "js": ["content/wikitree-injector.js"]
     }
-  ]
+  ],
+  "externally_connectable": {
+    "ids": ["*"]
+  }
 }
