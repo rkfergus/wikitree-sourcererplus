@@ -1,4 +1,3 @@
-// Main orchestration logic
 class BulkSourcerController {
   constructor() {
     this.currentSession = null;
@@ -36,9 +35,6 @@ class BulkSourcerController {
       case 'applyAllCitations':
         return this.applyAllCitations(message.members, message.changeNote, message.citation);
       
-      case 'retryFailed':
-        return this.retryFailed(message.failedMembers, message.changeNote, message.citation);
-      
       case 'getSessionState':
         return { session: this.currentSession };
       
@@ -56,7 +52,6 @@ class BulkSourcerController {
     }
   }
 
-  // API call with retry logic
   async apiCall(url, retries = this.maxRetries) {
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
@@ -115,7 +110,6 @@ class BulkSourcerController {
 
   async detectBestWikiTreeProfile(householdMembers) {
     try {
-      // Get tabs only from current window
       const [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const currentWindowId = currentTab?.windowId;
       
@@ -130,7 +124,6 @@ class BulkSourcerController {
         return null;
       }
 
-      // Get the primary last name from household (usually head of household)
       const primaryLastName = householdMembers[0]?.lastName?.toLowerCase() || '';
       console.log('Looking for profiles matching last name:', primaryLastName);
 
@@ -139,47 +132,39 @@ class BulkSourcerController {
 
       for (const tab of tabs) {
         try {
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            files: ['content/wikitree-family-extractor.js']
-          });
+          // Extract profile ID from URL
+          const urlMatch = tab.url.match(/wiki\/([A-Za-z]+-\d+)/);
+          if (!urlMatch) continue;
           
-          const [result] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: () => window.extractWikiTreeFamily?.()
-          });
+          const profileId = urlMatch[1];
+          const profileLastName = profileId.split('-')[0]?.toLowerCase() || '';
           
-          const data = result?.result;
-          if (!data?.currentProfile) continue;
-          
-          // Score this profile based on last name match
           let score = 0;
-          
-          // Check if the profile's last name matches
-          const profileLastName = data.currentProfile.split('-')[0]?.toLowerCase() || '';
           if (profileLastName === primaryLastName) {
-            score += 10;
+            score = 10;
           }
           
-          // Check family members for last name matches
-          const familyLastNameMatches = data.familyMembers?.filter(fm => {
-            const fmLastName = fm.lastName?.toLowerCase() || fm.wikitreeId?.split('-')[0]?.toLowerCase() || '';
-            return fmLastName === primaryLastName;
-          }).length || 0;
-          score += familyLastNameMatches;
-          
-          console.log(`Profile ${data.currentProfile} score: ${score}`);
+          console.log(`Tab profile ${profileId} score: ${score}`);
           
           if (score > bestScore) {
             bestScore = score;
-            bestMatch = data;
+            bestMatch = { 
+              currentProfile: profileId,
+              tabId: tab.id
+            };
           }
         } catch (tabErr) {
           console.log('Error checking tab:', tab.id, tabErr);
         }
       }
       
-      console.log('Best matching profile:', bestMatch?.currentProfile, 'score:', bestScore);
+      // If we found a good match, fetch family data from API
+      if (bestMatch && bestScore > 0) {
+        console.log('Best matching profile:', bestMatch.currentProfile);
+        const familyMembers = await this.fetchFamiliesFromAPI([bestMatch.currentProfile]);
+        bestMatch.familyMembers = familyMembers;
+      }
+      
       return bestMatch;
     } catch (err) {
       console.error('Error detecting WikiTree profiles:', err);
@@ -192,9 +177,8 @@ class BulkSourcerController {
     
     console.log('Starting bulk session with', householdMembers.length, 'members');
     
-    // Detect best matching WikiTree profile
     const familyData = await this.detectBestWikiTreeProfile(householdMembers);
-    console.log('Detected family data:', familyData);
+    console.log('Detected family data:', familyData?.currentProfile, familyData?.familyMembers?.length, 'family members');
     
     this.currentSession = {
       id: Date.now(),
@@ -207,18 +191,16 @@ class BulkSourcerController {
         ...member,
         id: member.id || `member-${index}`,
         wikitreeId: null,
+        numericId: null,
         matchStatus: 'unmatched',
         matchConfidence: 0,
         matchSource: null,
         locked: false,
-        citationApplied: false,
-        error: null,
         possibleMatches: []
       })),
       status: 'matching',
       baseProfile: familyData?.currentProfile || null,
-      familyMembers: familyData?.familyMembers || [],
-      allFamilyMembers: familyData?.familyMembers || [] // Combined from all confirmed profiles
+      allFamilyMembers: familyData?.familyMembers || []
     };
 
     // Run initial matching
@@ -236,30 +218,30 @@ class BulkSourcerController {
     
     console.log('Recalculating matches...');
     
-    // Update session members with any user changes (preserving locked status)
+    // Update session members
     if (updatedMembers) {
       this.currentSession.members = updatedMembers;
     }
     
-    // Gather all WikiTree IDs from locked members
+    // Gather WikiTree IDs from locked members
     const lockedProfiles = this.currentSession.members
       .filter(m => m.locked && m.wikitreeId)
       .map(m => m.wikitreeId);
     
-    console.log('Locked profiles:', lockedProfiles);
+    console.log('Locked profiles to fetch family for:', lockedProfiles);
     
-    // Fetch family data for all locked profiles using getPeople API
+    // Fetch family data for all locked profiles
     if (lockedProfiles.length > 0) {
       try {
         const familyData = await this.fetchFamiliesFromAPI(lockedProfiles);
         this.currentSession.allFamilyMembers = familyData;
-        console.log('Fetched family data for', familyData.length, 'family members');
+        console.log('Fetched family data:', familyData.length, 'total family members');
       } catch (err) {
         console.error('Error fetching family data:', err);
       }
     }
     
-    // Re-run matching for unlocked members
+    // Re-run matching for ALL members (locked members keep their wikitreeId but get updated possibleMatches)
     await this.runMatching();
     
     return { session: this.currentSession };
@@ -269,21 +251,25 @@ class BulkSourcerController {
     if (wikitreeIds.length === 0) return [];
     
     try {
-      // Use getPeople API to fetch multiple profiles at once
       const keys = wikitreeIds.join(',');
+      console.log('Fetching family data for:', keys);
+      
       const data = await this.apiCall(
         `https://api.wikitree.com/api.php?action=getPeople&keys=${encodeURIComponent(keys)}&fields=Name,FirstName,LastNameAtBirth,LastNameCurrent,BirthDate,Parents,Children,Spouses,Siblings,Id`
       );
       
       if (!data || !data[0]?.people) {
+        console.log('No people data returned from API');
         return [];
       }
       
       const allFamily = [];
       const seenIds = new Set();
       
-      for (const [personId, person] of Object.entries(data[0].people)) {
+      for (const [personKey, person] of Object.entries(data[0].people)) {
         if (!person || person.Name === undefined) continue;
+        
+        console.log('Processing person:', person.Name);
         
         // Add the person themselves
         if (!seenIds.has(person.Name)) {
@@ -298,7 +284,7 @@ class BulkSourcerController {
           });
         }
         
-        // Add family members
+        // Process family groups
         const familyGroups = [
           { data: person.Parents, relation: 'Parent' },
           { data: person.Spouses, relation: 'Spouse' },
@@ -309,7 +295,10 @@ class BulkSourcerController {
         for (const group of familyGroups) {
           if (!group.data) continue;
           
-          for (const [id, fm] of Object.entries(group.data)) {
+          // Handle both array and object formats
+          const members = Array.isArray(group.data) ? group.data : Object.values(group.data);
+          
+          for (const fm of members) {
             if (!fm || !fm.Name || seenIds.has(fm.Name)) continue;
             
             seenIds.add(fm.Name);
@@ -321,10 +310,13 @@ class BulkSourcerController {
               lastName: fm.LastNameAtBirth || fm.LastNameCurrent || '',
               birthDate: fm.BirthDate || ''
             });
+            
+            console.log('Added family member:', fm.Name, group.relation);
           }
         }
       }
       
+      console.log('Total family members extracted:', allFamily.length);
       return allFamily;
     } catch (err) {
       console.error('Error fetching families from API:', err);
@@ -334,28 +326,17 @@ class BulkSourcerController {
 
   async runMatching() {
     const familyMembers = this.currentSession.allFamilyMembers || [];
+    console.log('Running matching with', familyMembers.length, 'family members');
     
     for (const member of this.currentSession.members) {
-      // Skip locked members
-      if (member.locked) {
-        console.log('Skipping locked member:', member.name);
-        continue;
-      }
-      
-      // Reset for recalculation
-      member.possibleMatches = [];
-      member.matchConfidence = 0;
-      
-      let bestMatch = null;
-      let bestConfidence = 0;
+      // Build possible matches for everyone (even locked members, for display)
       const possibleMatches = [];
       
-      // Match against all family members
       for (const familyMember of familyMembers) {
         const score = this.calculateFamilyMatchScore(member, familyMember);
         
         if (score > 0.3) {
-          const match = {
+          possibleMatches.push({
             id: familyMember.wikitreeId,
             numericId: familyMember.numericId,
             displayName: `${familyMember.firstName} ${familyMember.lastName}`.trim(),
@@ -363,14 +344,7 @@ class BulkSourcerController {
             source: 'family',
             relation: familyMember.relation,
             birthDate: familyMember.birthDate
-          };
-          
-          possibleMatches.push(match);
-          
-          if (score > bestConfidence) {
-            bestConfidence = score;
-            bestMatch = match;
-          }
+          });
         }
       }
       
@@ -378,15 +352,21 @@ class BulkSourcerController {
       possibleMatches.sort((a, b) => b.confidence - a.confidence);
       member.possibleMatches = possibleMatches;
       
+      // Skip changing match status for locked members
+      if (member.locked) {
+        console.log('Keeping locked member:', member.name, member.wikitreeId);
+        continue;
+      }
+      
       // Set match status based on best match
-      if (bestMatch && bestConfidence > 0.8) {
-        member.wikitreeId = bestMatch.id;
-        member.numericId = bestMatch.numericId;
+      if (possibleMatches.length > 0 && possibleMatches[0].confidence > 0.8) {
+        member.wikitreeId = possibleMatches[0].id;
+        member.numericId = possibleMatches[0].numericId;
         member.matchStatus = 'auto';
-        member.matchConfidence = bestConfidence;
+        member.matchConfidence = possibleMatches[0].confidence;
         member.matchSource = 'family';
       } else if (possibleMatches.length > 0) {
-        member.matchStatus = 'manual';
+        member.matchStatus = 'suggested';
         member.wikitreeId = null;
         member.numericId = null;
       } else {
@@ -416,11 +396,7 @@ class BulkSourcerController {
         'mother': ['parent'],
         'father': ['parent'],
         'brother': ['sibling'],
-        'sister': ['sibling'],
-        'lodger': [],
-        'boarder': [],
-        'servant': [],
-        'visitor': []
+        'sister': ['sibling']
       };
       
       if (hRel === fRel || 
@@ -535,12 +511,12 @@ class BulkSourcerController {
     // Process locked members marked as new
     const toCreate = members.filter(m => m.locked && m.matchStatus === 'new');
 
-    console.log('Updating', toUpdate.length, 'profiles');
-    console.log('Creating', toCreate.length, 'new profiles');
+    console.log('Opening', toUpdate.length, 'edit tabs');
+    console.log('Opening', toCreate.length, 'new profile forms');
 
-    // Update existing profiles
+    // Open edit tabs for existing profiles - DO NOT CLOSE THEM
     for (const member of toUpdate) {
-      const result = await this.applyCitationToProfile(member, changeNote, citation);
+      const result = await this.openEditTab(member, changeNote, citation);
       results.push(result);
       
       chrome.runtime.sendMessage({ 
@@ -550,10 +526,11 @@ class BulkSourcerController {
         error: result.error
       }).catch(() => {});
       
-      await this.delay(1000);
+      // Small delay between opening tabs
+      await this.delay(500);
     }
 
-    // Create new profiles
+    // Open new profile forms
     for (const member of toCreate) {
       const result = await this.openCreateProfileForm(member);
       results.push(result);
@@ -564,40 +541,14 @@ class BulkSourcerController {
         success: result.success,
         actionType: 'create'
       }).catch(() => {});
+      
+      await this.delay(500);
     }
 
-    return { results };
-  }
-
-  async retryFailed(failedMembers, changeNote, citation) {
-    console.log('Retrying', failedMembers.length, 'failed members');
-    
-    const results = [];
-    
-    for (const member of failedMembers) {
-      if (member.matchStatus === 'new') {
-        const result = await this.openCreateProfileForm(member);
-        results.push(result);
-      } else if (member.wikitreeId) {
-        const result = await this.applyCitationToProfile(member, changeNote, citation);
-        results.push(result);
-      }
-      
-      chrome.runtime.sendMessage({ 
-        action: 'citationProgress', 
-        memberId: member.id,
-        success: results[results.length - 1]?.success,
-        error: results[results.length - 1]?.error
-      }).catch(() => {});
-      
-      await this.delay(1500);
-    }
-    
     return { results };
   }
 
   async getNumericId(wikitreeId, existingNumericId = null) {
-    // Use existing if we have it
     if (existingNumericId) {
       return existingNumericId;
     }
@@ -618,19 +569,21 @@ class BulkSourcerController {
     }
   }
 
-  async applyCitationToProfile(member, changeNote, citation) {
+  async openEditTab(member, changeNote, citation) {
     try {
-      // Get numeric ID
       const numericId = await this.getNumericId(member.wikitreeId, member.numericId);
       
       const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${numericId}`;
       console.log('Opening edit URL:', editUrl);
       
+      // Open the tab and keep it open
       const tab = await chrome.tabs.create({ url: editUrl, active: false });
       
+      // Wait for page load
       await this.waitForTabLoad(tab.id);
-      await this.delay(800);
+      await this.delay(500);
       
+      // Inject the citation into the page
       const [result] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: (citationText, changeNoteText) => {
@@ -658,22 +611,13 @@ class BulkSourcerController {
             changeNoteInput.value = changeNoteText;
           }
 
-          const saveButton = document.querySelector('input[name="wpSave"]');
-          if (saveButton) {
-            saveButton.click();
-            return { success: true, saved: true };
-          }
-          
-          return { success: true, saved: false, error: 'Save button not found' };
+          // DO NOT click save - leave for user to review
+          return { success: true, staged: true };
         },
         args: [citation, changeNote]
       });
       
-      if (result?.result?.saved) {
-        await this.delay(2000);
-      }
-      
-      await chrome.tabs.remove(tab.id);
+      // DO NOT close the tab - leave it open for user review
       
       return { 
         success: result?.result?.success || false, 
@@ -682,7 +626,7 @@ class BulkSourcerController {
         error: result?.result?.error
       };
     } catch (err) {
-      console.error('Failed to apply citation:', err);
+      console.error('Failed to open edit tab:', err);
       return { 
         success: false, 
         memberId: member.id, 
@@ -694,8 +638,7 @@ class BulkSourcerController {
 
   async openCreateProfileForm(member) {
     try {
-      // We need a parent profile to add a child to
-      // Find the head of household from locked members
+      // Find head of household to use as parent reference
       const headMember = this.currentSession?.members?.find(m => 
         m.locked && m.wikitreeId && 
         (m.relationship?.toLowerCase() === 'head' || m.relationship?.toLowerCase() === 'self')
@@ -704,12 +647,10 @@ class BulkSourcerController {
       let createUrl;
       
       if (headMember) {
-        // Get numeric ID for head of household
         const parentNumericId = await this.getNumericId(headMember.wikitreeId, headMember.numericId);
         
-        // Determine relationship
         const rel = member.relationship?.toLowerCase() || '';
-        let who = 'child'; // default
+        let who = 'child';
         
         if (rel === 'wife' || rel === 'husband' || rel === 'spouse') {
           who = 'spouse';
@@ -721,7 +662,6 @@ class BulkSourcerController {
         
         createUrl = `https://www.wikitree.com/index.php?title=Special:EditFamily&u=${parentNumericId}&who=${who}`;
       } else {
-        // No parent profile, use standalone creation
         const params = new URLSearchParams();
         if (member.firstName) params.set('FirstName', member.firstName);
         if (member.middleName) params.set('MiddleName', member.middleName);
@@ -780,6 +720,5 @@ class BulkSourcerController {
   }
 }
 
-// Initialize
 const controller = new BulkSourcerController();
 console.log('WikiTree Bulk Sourcer service worker initialized');
