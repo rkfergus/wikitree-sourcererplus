@@ -1,19 +1,86 @@
-// Unified extractor for FamilySearch and Ancestry
+
 (function() {
-  // Avoid re-defining if already loaded
   if (window.bulkSourcerExtract) return;
 
   window.bulkSourcerExtract = function() {
     const url = window.location.href;
+    let data;
     
     if (url.includes('familysearch.org')) {
-      return extractFamilySearch();
+      data = extractFamilySearch();
     } else if (url.includes('ancestry.com') || url.includes('ancestry.co.uk')) {
-      return extractAncestry();
+      data = extractAncestry();
+    } else {
+      data = { error: 'Unsupported site', householdMembers: [] };
     }
     
-    return { error: 'Unsupported site', householdMembers: [] };
+    // Extract record title for change note
+    data.recordTitle = extractRecordTitle();
+    data.changeNote = generateChangeNote(data.recordTitle);
+    
+    return data;
   };
+
+  function extractRecordTitle() {
+    // For Ancestry
+    const ancestryTitle = document.querySelector('.collectionTitle, h1.pageTitle');
+    if (ancestryTitle) {
+      const titleText = ancestryTitle.textContent || '';
+      const yearMatch = titleText.match(/(\d{4})/);
+      const year = yearMatch ? yearMatch[1] : '';
+      
+      // Extract location
+      let location = '';
+      if (titleText.includes('England')) location = 'England';
+      else if (titleText.includes('Wales')) location = 'Wales';
+      else if (titleText.includes('Scotland')) location = 'Scotland';
+      else if (titleText.includes('United States')) location = 'United States';
+      else if (titleText.includes('U.S.')) location = 'United States';
+      
+      if (titleText.toLowerCase().includes('census')) {
+        return `${year} Census${location ? ' - ' + location : ''}`;
+      }
+      return titleText.trim();
+    }
+    
+    // For FamilySearch
+    const fsTitle = document.querySelector('h2[data-centered] .printCss_pwej6p2, h1, h2');
+    if (fsTitle) {
+      const titleText = fsTitle.textContent || '';
+      const cleanText = titleText.replace(/Census\s*•\s*/, '');
+      
+      // Parse "England and Wales, Census, 1861" format
+      const match = cleanText.match(/([^,]+),\s*Census,\s*(\d{4})/);
+      if (match) {
+        const location = match[1].trim()
+          .replace('and Wales', '')
+          .replace('United States', 'United States')
+          .trim();
+        const year = match[2];
+        return `${year} Census - ${location}`;
+      }
+      
+      // Fallback - look for year
+      const yearMatch = titleText.match(/(\d{4})/);
+      if (yearMatch) {
+        const year = yearMatch[1];
+        if (titleText.toLowerCase().includes('census')) {
+          return `${year} Census`;
+        }
+      }
+      
+      return titleText.trim();
+    }
+    
+    return '';
+  }
+
+  function generateChangeNote(recordTitle) {
+    if (recordTitle) {
+      return `Added ${recordTitle} source`;
+    }
+    return 'Added source citation';
+  }
 
   function extractFamilySearch() {
     const data = {
@@ -24,52 +91,67 @@
       censusYear: null
     };
 
-    // Extract census year from URL or page
+    // Better household extraction for FamilySearch
+    // They often use React/Angular, so data might be in different places
+    
+    // Method 1: Look for household table with better selectors
+    const possibleTables = [
+      document.querySelector('[data-testid="household-table"]'),
+      document.querySelector('.household-table'),
+      document.querySelector('table[aria-label*="household"]'),
+      document.querySelector('table[aria-label*="Household"]'),
+      // Generic table but check if it has household-like content
+      ...Array.from(document.querySelectorAll('table')).filter(table => {
+        const text = table.textContent.toLowerCase();
+        return text.includes('name') && (text.includes('age') || text.includes('relationship'));
+      })
+    ].filter(Boolean);
+
+    if (possibleTables.length > 0) {
+      const table = possibleTables[0];
+      const rows = table.querySelectorAll('tbody tr, tr:not(:first-child)');
+      const headers = extractTableHeaders(table);
+      
+      rows.forEach((row, index) => {
+        const member = parseTableRow(row, headers, index, data.censusYear);
+        if (member && member.name) {
+          data.householdMembers.push(member);
+        }
+      });
+    }
+
+    // Method 2: Look for list-based layouts (FamilySearch sometimes uses lists)
+    if (data.householdMembers.length === 0) {
+      const householdLists = document.querySelectorAll('[role="list"] [role="listitem"]');
+      householdLists.forEach((item, index) => {
+        const nameEl = item.querySelector('[data-testid*="name"], .name, a');
+        if (nameEl) {
+          const member = {
+            id: `fs-${index}`,
+            name: nameEl.textContent.trim(),
+            age: item.querySelector('[data-testid*="age"]')?.textContent?.trim() || '',
+            relationship: item.querySelector('[data-testid*="relationship"]')?.textContent?.trim() || ''
+          };
+          parseName(member);
+          data.householdMembers.push(member);
+        }
+      });
+    }
+
+    // Extract census year
     const yearMatch = document.body.textContent.match(/(\d{4})\s*(Census|United States Census)/i);
     if (yearMatch) {
       data.censusYear = parseInt(yearMatch[1]);
-    }
-
-    // FamilySearch has different layouts - try multiple approaches
-    
-    // Approach 1: Look for the person/household data in the page's data layer
-    const scriptTags = document.querySelectorAll('script[type="application/ld+json"]');
-    scriptTags.forEach(script => {
-      try {
-        const jsonData = JSON.parse(script.textContent);
-        if (jsonData.name) {
-          // Found structured person data
-          data.householdMembers.push(parseStructuredPerson(jsonData));
-        }
-      } catch (e) {}
-    });
-
-    // Approach 2: Parse the visible household table
-    const tables = document.querySelectorAll('table');
-    tables.forEach(table => {
-      const headers = Array.from(table.querySelectorAll('th')).map(th => th.textContent.trim().toLowerCase());
       
-      // Check if this looks like a household table
-      if (headers.some(h => h.includes('name') || h.includes('relationship'))) {
-        const rows = table.querySelectorAll('tbody tr');
-        rows.forEach((row, index) => {
-          const member = parseTableRow(row, headers, index, data.censusYear);
-          if (member && member.name) {
-            // Avoid duplicates
-            if (!data.householdMembers.some(m => m.name === member.name)) {
-              data.householdMembers.push(member);
-            }
+      // Calculate birth years
+      data.householdMembers.forEach(member => {
+        if (member.age && !member.birthYear) {
+          const ageNum = parseInt(member.age);
+          if (!isNaN(ageNum)) {
+            member.birthYear = data.censusYear - ageNum;
           }
-        });
-      }
-    });
-
-    // Approach 3: Look for detail sections with labeled fields
-    if (data.householdMembers.length === 0) {
-      const detailPerson = extractDetailView();
-      if (detailPerson) {
-        data.householdMembers.push(detailPerson);
-      }
+        }
+      });
     }
 
     return data;
@@ -84,58 +166,123 @@
       censusYear: null
     };
 
-    // Extract census year
+    // Extract census year first
     const pageText = document.body.textContent;
-    const yearMatch = pageText.match(/(\d{4})\s*(United States|U\.?S\.?|Federal)?\s*Census/i);
+    const yearMatch = pageText.match(/(\d{4})\s*(United States|U\.?S\.?|Federal|England|Wales|Scotland)?\s*Census/i);
     if (yearMatch) {
       data.censusYear = parseInt(yearMatch[1]);
     }
 
-    // Look for household table - Ancestry uses various class names
-    const householdSelectors = [
-      '#recordData table',
-      '.household table',
-      '[data-testid="household-table"]',
-      '.record-table'
-    ];
-
+    // More robust household extraction for Ancestry
+    // Look for the household section more specifically
+    const householdSection = document.querySelector('#household, .household, [data-section="household"]');
     let householdTable = null;
-    for (const selector of householdSelectors) {
-      householdTable = document.querySelector(selector);
-      if (householdTable) break;
+    
+    if (householdSection) {
+      householdTable = householdSection.querySelector('table');
+    }
+    
+    if (!householdTable) {
+      // Try to find table that looks like household data
+      const allTables = document.querySelectorAll('table');
+      for (const table of allTables) {
+        const headers = Array.from(table.querySelectorAll('th')).map(th => th.textContent.toLowerCase());
+        if (headers.some(h => h.includes('name')) && 
+            (headers.some(h => h.includes('relation')) || headers.some(h => h.includes('age')))) {
+          householdTable = table;
+          break;
+        }
+      }
     }
 
     if (householdTable) {
-      const rows = householdTable.querySelectorAll('tr');
-      let headers = [];
+      const headers = extractTableHeaders(householdTable);
+      const rows = householdTable.querySelectorAll('tbody tr, tr');
       
       rows.forEach((row, index) => {
-        const cells = row.querySelectorAll('th, td');
+        // Skip header row
+        if (row.querySelector('th')) return;
         
-        // First row with th elements is headers
-        if (row.querySelectorAll('th').length > 0) {
-          headers = Array.from(cells).map(c => c.textContent.trim().toLowerCase());
-          return;
-        }
+        const cells = Array.from(row.querySelectorAll('td'));
+        if (cells.length === 0) return;
         
-        if (cells.length > 0) {
-          const member = parseTableRow(row, headers, index, data.censusYear);
-          if (member && member.name) {
-            data.householdMembers.push(member);
+        const member = {
+          id: `anc-${index}`,
+          name: '',
+          firstName: '',
+          lastName: '',
+          age: '',
+          birthYear: null,
+          relationship: '',
+          gender: '',
+          birthPlace: ''
+        };
+
+        cells.forEach((cell, cellIndex) => {
+          const header = headers[cellIndex] || '';
+          const value = cell.textContent.trim();
+          
+          if (header.includes('name') || cellIndex === 0) {
+            const link = cell.querySelector('a');
+            member.name = link ? link.textContent.trim() : value;
+            parseName(member);
+          } else if (header.includes('relation')) {
+            member.relationship = value;
+          } else if (header.includes('status') || header.includes('marital')) {
+            member.maritalStatus = value;
+          } else if (header.includes('sex') || header.includes('gender')) {
+            member.gender = value;
+          } else if (header.includes('age')) {
+            member.age = value;
+            if (data.censusYear && value) {
+              const ageNum = parseInt(value);
+              if (!isNaN(ageNum)) {
+                member.birthYear = data.censusYear - ageNum;
+              }
+            }
+          } else if (header.includes('occupation')) {
+            member.occupation = value;
+          } else if (header.includes('birth') && header.includes('place')) {
+            member.birthPlace = value;
           }
+        });
+
+        if (member.name) {
+          data.householdMembers.push(member);
         }
       });
     }
 
-    // If no household table, extract single record
-    if (data.householdMembers.length === 0) {
-      const singlePerson = extractAncestryDetailView();
-      if (singlePerson) {
-        data.householdMembers.push(singlePerson);
-      }
-    }
-
     return data;
+  }
+
+  function extractTableHeaders(table) {
+    const headerRow = table.querySelector('thead tr, tr:first-child');
+    if (!headerRow) return [];
+    
+    const headers = Array.from(headerRow.querySelectorAll('th, td')).map(cell => 
+      cell.textContent.trim().toLowerCase()
+    );
+    
+    return headers;
+  }
+
+  function parseName(member) {
+    if (!member.name) return;
+    
+    // Clean up the name
+    member.name = member.name.replace(/\s+/g, ' ').trim();
+    
+    const parts = member.name.split(' ');
+    if (parts.length >= 1) {
+      member.firstName = parts[0];
+    }
+    if (parts.length >= 2) {
+      member.lastName = parts[parts.length - 1];
+    }
+    if (parts.length > 2) {
+      member.middleName = parts.slice(1, -1).join(' ');
+    }
   }
 
   function detectRecordType(url) {
@@ -147,136 +294,4 @@
     if (lowerUrl.includes('baptism')) return 'baptism';
     return 'unknown';
   }
-
-  function parseTableRow(row, headers, index, censusYear) {
-    const cells = Array.from(row.querySelectorAll('td'));
-    const member = {
-      id: `extracted-${index}`,
-      name: '',
-      firstName: '',
-      lastName: '',
-      age: '',
-      birthYear: null,
-      relationship: '',
-      gender: ''
-    };
-
-    cells.forEach((cell, cellIndex) => {
-      const header = headers[cellIndex] || '';
-      const value = cell.textContent.trim();
-      
-      if (header.includes('name') || cellIndex === 0) {
-        // Check if the cell contains a link (name is usually linked)
-        const link = cell.querySelector('a');
-        member.name = link ? link.textContent.trim() : value;
-        parseName(member);
-      } else if (header.includes('age')) {
-        member.age = value;
-        if (censusYear && value) {
-          const ageNum = parseInt(value);
-          if (!isNaN(ageNum)) {
-            member.birthYear = censusYear - ageNum;
-          }
-        }
-      } else if (header.includes('relation')) {
-        member.relationship = value;
-      } else if (header.includes('sex') || header.includes('gender')) {
-        member.gender = value;
-      } else if (header.includes('birth') && header.includes('year')) {
-        member.birthYear = parseInt(value) || null;
-      } else if (header.includes('birth') && header.includes('place')) {
-        member.birthPlace = value;
-      }
-    });
-
-    return member;
-  }
-
-  function parseName(member) {
-    if (!member.name) return;
-    
-    const parts = member.name.split(/\s+/);
-    if (parts.length >= 1) {
-      member.firstName = parts[0];
-    }
-    if (parts.length >= 2) {
-      member.lastName = parts[parts.length - 1];
-    }
-    // Handle middle names
-    if (parts.length > 2) {
-      member.middleName = parts.slice(1, -1).join(' ');
-    }
-  }
-
-  function parseStructuredPerson(data) {
-    return {
-      id: 'structured-0',
-      name: data.name || '',
-      firstName: data.givenName || '',
-      lastName: data.familyName || '',
-      birthYear: data.birthDate ? parseInt(data.birthDate.split('-')[0]) : null,
-      birthPlace: data.birthPlace?.name || ''
-    };
-  }
-
-  function extractDetailView() {
-    const person = {
-      id: 'detail-0',
-      name: '',
-      firstName: '',
-      lastName: ''
-    };
-
-    // Look for labeled field pairs
-    const fieldContainers = document.querySelectorAll('[data-testid], .field, .detail-field');
-    fieldContainers.forEach(container => {
-      const label = container.querySelector('label, .label, dt')?.textContent?.toLowerCase() || '';
-      const value = container.querySelector('.value, dd, span:last-child')?.textContent?.trim() || '';
-      
-      if (label.includes('name') && !person.name) {
-        person.name = value;
-        parseName(person);
-      } else if (label.includes('birth') && label.includes('date')) {
-        const yearMatch = value.match(/\d{4}/);
-        if (yearMatch) person.birthYear = parseInt(yearMatch[0]);
-      } else if (label.includes('birth') && label.includes('place')) {
-        person.birthPlace = value;
-      }
-    });
-
-    return person.name ? person : null;
-  }
-
-  function extractAncestryDetailView() {
-    const person = {
-      id: 'ancestry-detail-0',
-      name: '',
-      firstName: '',
-      lastName: ''
-    };
-
-    // Ancestry detail view structure
-    const rows = document.querySelectorAll('.recordFieldAndValue, tr[data-field]');
-    rows.forEach(row => {
-      const label = row.querySelector('.recordFieldLabel, .label, th')?.textContent?.toLowerCase() || '';
-      const value = row.querySelector('.recordFieldValue, .value, td')?.textContent?.trim() || '';
-      
-      if ((label.includes('name') || label === 'name') && !person.name) {
-        person.name = value;
-        parseName(person);
-      } else if (label.includes('age')) {
-        person.age = value;
-      } else if (label.includes('birth year') || label.includes('birth date')) {
-        const yearMatch = value.match(/\d{4}/);
-        if (yearMatch) person.birthYear = parseInt(yearMatch[0]);
-      } else if (label.includes('birthplace') || label.includes('birth place')) {
-        person.birthPlace = value;
-      } else if (label.includes('gender') || label.includes('sex')) {
-        person.gender = value;
-      }
-    });
-
-    return person.name ? person : null;
-  }
-
 })();
