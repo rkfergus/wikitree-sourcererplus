@@ -1,3 +1,4 @@
+
 {
   "manifest_version": 3,
   "name": "WikiTree Bulk Sourcer",
@@ -14,7 +15,8 @@
     "https://www.wikitree.com/*",
     "https://www.familysearch.org/*",
     "https://www.ancestry.com/*",
-    "https://www.ancestry.co.uk/*"
+    "https://www.ancestry.co.uk/*",
+    "https://api.wikitree.com/*"
   ],
   "action": {
     "default_popup": "popup/popup.html"
@@ -22,6 +24,8 @@
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
+<<<<<<< HEAD
+=======
   },
   "content_scripts": [
     {
@@ -35,5 +39,6 @@
   ],
   "externally_connectable": {
     "ids": ["*"]
+>>>>>>> origin/master
   }
 }
