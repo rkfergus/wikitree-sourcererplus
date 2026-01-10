@@ -1,3 +1,4 @@
+
 // Main popup controller
 class PopupController {
   constructor() {
@@ -99,7 +100,6 @@ class PopupController {
     document.getElementById('extractionResult').innerHTML = '';
     document.getElementById('resultsSection').innerHTML = '';
     document.getElementById('progressSection').style.display = 'none';
-    document.getElementById('citationWarning').style.display = 'none';
   }
 
   async extractHousehold() {
@@ -118,43 +118,17 @@ class PopupController {
         throw new Error('Navigate to a FamilySearch or Ancestry record first.');
       }
       
-      // Extract household
       const data = await chrome.runtime.sendMessage({ action: 'extractHousehold' });
       if (!data) throw new Error('Failed to extract data');
       if (data.error) throw new Error(data.error);
       if (!data.householdMembers?.length) throw new Error('No household members found');
-      
-      // Get citations from WikiTree Sourcer (one per person)
-      const citationResponse = await chrome.runtime.sendMessage({ action: 'getCitationsFromSourcer' });
-      
-      let citations = {};
-      let hasCitations = false;
-      
-      if (citationResponse?.citations && Object.keys(citationResponse.citations).length > 0) {
-        citations = citationResponse.citations;
-        hasCitations = true;
-      } else if (!citationResponse?.error) {
-        // Try to map by index
-        const citationArray = Object.values(citationResponse?.citations || {});
-        data.householdMembers.forEach((member, idx) => {
-          if (citationArray[idx]) {
-            citations[idx] = citationArray[idx];
-            hasCitations = true;
-          }
-        });
-      }
-      
-      // Convert to array for the session
-      const citationArray = data.householdMembers.map((member, idx) => {
-        return citations[member.name] || citations[idx] || null;
-      });
 
       const response = await chrome.runtime.sendMessage({
         action: 'startBulkSession',
         data: { 
           ...data, 
           sourceUrl: tab.url,
-          citations: citationArray
+          site: data.site
         }
       });
 
@@ -169,22 +143,12 @@ class PopupController {
       const familyCount = this.session.allFamilyMembers?.length || 0;
       const citationCount = this.members.filter(m => m.citation).length;
       
-      let resultHtml = `<div class="success-box">
-        Extracted ${data.householdMembers.length} members.
-        ${familyCount > 0 ? ` Found ${familyCount} family members.` : ''}
-      </div>`;
-      
-      if (!hasCitations) {
-        resultHtml += `<div class="warning-box">
-          No citations found from WikiTree Sourcer. Please click WikiTree Sourcer button first to build individual citations.
-        </div>`;
-      } else if (citationCount < this.members.length) {
-        resultHtml += `<div class="warning-box">
-          Only ${citationCount} of ${this.members.length} members have citations.
-        </div>`;
-      }
-      
-      document.getElementById('extractionResult').innerHTML = resultHtml;
+      document.getElementById('extractionResult').innerHTML = `
+        <div class="success-box">
+          Extracted ${data.householdMembers.length} members with ${citationCount} citations.
+          ${familyCount > 0 ? ` Found ${familyCount} family members for matching.` : ''}
+        </div>
+      `;
       
       document.getElementById('step1Number').classList.add('complete');
       document.getElementById('step1Status').textContent = '✓';
@@ -204,40 +168,23 @@ class PopupController {
     if (!this.session) {
       this.memberList.render([], null);
       document.getElementById('matchInfo').style.display = 'none';
-      document.getElementById('citationWarning').style.display = 'none';
       return;
     }
 
     document.getElementById('changeNote').value = this.session.changeNote || '';
     
     const familyCount = this.session.allFamilyMembers?.length || 0;
-    const citationCount = this.members.filter(m => m.citation).length;
     
     if (familyCount > 0) {
       document.getElementById('matchInfo').style.display = 'block';
       document.getElementById('matchInfo').innerHTML = `
-        ${familyCount} family members available. Lock profiles and Recalculate to fetch more.
+        ${familyCount} family members available. Lock profiles and Recalculate to add more.
       `;
     } else {
       document.getElementById('matchInfo').style.display = 'block';
       document.getElementById('matchInfo').innerHTML = `
-        No WikiTree profile detected. Enter IDs, lock them, and Recalculate.
+        No WikiTree profile detected. Enter IDs, lock them, and click Recalculate.
       `;
-    }
-    
-    // Show citation warning if some members don't have citations
-    if (citationCount < this.members.length && citationCount > 0) {
-      document.getElementById('citationWarning').style.display = 'block';
-      document.getElementById('citationWarning').innerHTML = `
-        ${this.members.length - citationCount} members without citations. Re-run WikiTree Sourcer for each person.
-      `;
-    } else if (citationCount === 0) {
-      document.getElementById('citationWarning').style.display = 'block';
-      document.getElementById('citationWarning').innerHTML = `
-        No citations found. Click WikiTree Sourcer for each person before applying.
-      `;
-    } else {
-      document.getElementById('citationWarning').style.display = 'none';
     }
     
     this.memberList.render(this.members, this.session);
@@ -250,12 +197,7 @@ class PopupController {
     
     member.wikitreeId = wikitreeId || null;
     member.numericId = numericId || null;
-    
-    if (wikitreeId) {
-      member.matchStatus = 'manual';
-    } else {
-      member.matchStatus = 'unmat ched';
-    }
+    member.matchStatus = wikitreeId ? 'manual' : 'unmatched';
     
     this.memberList.render(this.members, this.session);
     this.updateStepStatus();
@@ -310,11 +252,10 @@ class PopupController {
     const member = this.members.find(m => m.id === memberId);
     if (!member) return;
     
-    // Can only lock if has wikitreeId or is marked as new with parent
     if (!member.locked) {
       if (member.matchStatus === 'new') {
         if (!member.newProfileParent) {
-          alert('Select a parent profile before locking a new profile.');
+          alert('Select a parent profile before locking.');
           return;
         }
       } else if (!member.wikitreeId) {
@@ -358,11 +299,9 @@ class PopupController {
       
       if (response.session) {
         this.session = response.session;
-        // Merge - keep locked members' choices, update unlocked
         response.session.members.forEach((newMember, idx) => {
           const existing = this.members.find(m => m.id === newMember.id);
           if (existing) {
-            // Preserve citation
             newMember.citation = existing.citation;
             
             if (existing.locked) {
@@ -411,14 +350,6 @@ class PopupController {
     const toUpdate = locked.filter(m => m.wikitreeId && m.matchStatus !== 'new');
     const toCreate = locked.filter(m => m.matchStatus === 'new');
     
-    // Check for missing citations
-    const missingCitations = locked.filter(m => !m.citation);
-    if (missingCitations.length > 0) {
-      if (!confirm(`${missingCitations.length} profiles don't have citations. Continue anyway?`)) {
-        return;
-      }
-    }
-    
     if (toCreate.some(m => !m.newProfileParent)) {
       alert('Select parent for all new profiles before applying.');
       return;
@@ -428,7 +359,7 @@ class PopupController {
     if (toUpdate.length > 0) msg.push(`Open ${toUpdate.length} edit tabs`);
     if (toCreate.length > 0) msg.push(`Open ${toCreate.length} new profile forms`);
     
-    if (!confirm(`This will:\n• ${msg.join('\n• ')}\n\nReview and save each tab manually.\n\nContinue?`)) {
+    if (!confirm(`This will:\n• ${msg.join('\n• ')}\n\nReview and save each manually.\n\nContinue?`)) {
       return;
     }
     
@@ -448,8 +379,7 @@ class PopupController {
         processed++;
         const percent = (processed / total) * 100;
         document.getElementById('progressFill').style.width = `${percent}%`;
-        document.getElementById('progressText').textContent = 
-          `Opening ${processed} of ${total}...`;
+        document.getElementById('progressText').textContent = `Opening ${processed} of ${total}...`;
       }
     };
     chrome.runtime.onMessage.addListener(progressListener);
@@ -474,8 +404,8 @@ class PopupController {
       let resultHTML = `<div class="success-box">`;
       if (editOpened > 0) resultHTML += `✓ ${editOpened} edit tabs opened<br>`;
       if (createOpened > 0) resultHTML += `✓ ${createOpened} new profile forms opened<br>`;
-      resultHTML += `Review and save each tab manually.`;
-      if (failed > 0) resultHTML += `<br>✗ ${failed} failed to open`;
+      resultHTML += `Review and save each manually.`;
+      if (failed > 0) resultHTML += `<br>✗ ${failed} failed`;
       resultHTML += `</div>`;
       
       document.getElementById('resultsSection').innerHTML = resultHTML;

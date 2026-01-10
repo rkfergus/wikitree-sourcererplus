@@ -1,4 +1,3 @@
-
 // Member list rendering and interactions
 class MemberListManager {
   constructor() {
@@ -40,6 +39,7 @@ class MemberListManager {
     if (member.relationship) details.push(member.relationship);
     if (member.age) details.push(`${member.age}`);
     if (member.birthYear) details.push(`b.${member.birthYear}`);
+    if (member.birthPlace) details.push(member.birthPlace);
     
     const statusBadge = this.getStatusBadge(member.matchStatus);
     const hasCitation = !!member.citation;
@@ -53,67 +53,78 @@ class MemberListManager {
       </svg>
     `;
     
+    let controlsHtml;
+    if (member.matchStatus === 'new') {
+      controlsHtml = this.getNewProfileControls(member);
+    } else {
+      controlsHtml = this.getMatchControls(member);
+    }
+    
     div.innerHTML = `
-      <div class="member-info">
-        <div class="member-name" title="${member.name || 'Unknown'}">${member.name || 'Unknown'}</div>
-        <div class="member-details">${details.join(' • ')}</div>
-      </div>
-      <span class="status-badge ${member.matchStatus}">${statusBadge}</span>
-      <span class="citation-status ${hasCitation ? 'has-citation' : 'no-citation'}" title="${hasCitation ? 'Has citation' : 'No citation'}">
-        ${hasCitation ? '✓' : '!'}
-      </span>
-      <div class="member-controls">
-        ${this.getControlsHtml(member)}
+      <div class="member-row">
+        <div class="member-info">
+          <div class="member-name">${member.name || 'Unknown'}</div>
+          <div class="member-details">${details.join(' • ')}</div>
+        </div>
+        <span class="status-badge ${member.matchStatus}">${statusBadge}</span>
+        <span class="citation-indicator ${hasCitation ? 'has' : 'missing'}" title="${hasCitation ? 'Has citation' : 'Missing citation'}">
+          ${hasCitation ? '✓' : '!'}
+        </span>
         <button class="btn-lock ${member.locked ? 'locked' : ''}"
                 data-member-id="${member.id}"
                 title="${member.locked ? 'Unlock' : 'Lock'}">
           ${lockSvg}
         </button>
       </div>
+      ${controlsHtml}
     `;
 
     this.attachEventListeners(div, member);
     this.container.appendChild(div);
   }
 
-  getControlsHtml(member) {
-    if (member.matchStatus === 'new' && !member.locked) {
-      // Show relationship selector and parent selector for new profiles
-      return `
-        <select class="match-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
-          ${this.getMatchOptions(member)}
-        </select>
-        <select class="relation-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
-          <option value="child" ${member.newProfileRelation === 'child' ? 'selected' : ''}>child</option>
-          <option value="sibling" ${member.newProfileRelation === 'sibling' ? 'selected' : ''}>sibling</option>
-          <option value="spouse" ${member.newProfileRelation === 'spouse' ? 'selected' : ''}>spouse</option>
-          <option value="father" ${member.newProfileRelation === 'father' ? 'selected' : ''}>father</option>
-          <option value="mother" ${member.newProfileRelation === 'mother' ? 'selected' : ''}>mother</option>
-        </select>
-        <select class="parent-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
-          <option value="">of...</option>
-          ${this.getParentOptions(member)}
-        </select>
-      `;
-    } else {
-      // Normal match selection
-      return `
+  getMatchControls(member) {
+    return `
+      <div class="match-row">
         <select class="match-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
           ${this.getMatchOptions(member)}
         </select>
         <input type="text" 
                class="wikitree-id-input"
-               placeholder="ID"
+               placeholder="WikiTree ID"
                data-member-id="${member.id}"
                value="${member.wikitreeId || ''}"
                ${member.locked ? 'disabled' : ''}
         >
-      `;
-    }
+      </div>
+    `;
+  }
+
+  getNewProfileControls(member) {
+    return `
+      <div class="match-row">
+        <select class="match-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+          ${this.getMatchOptions(member)}
+        </select>
+      </div>
+      <div class="new-profile-row">
+        <select class="relation-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+          <option value="child" ${member.newProfileRelation === 'child' ? 'selected' : ''}>child of</option>
+          <option value="sibling" ${member.newProfileRelation === 'sibling' ? 'selected' : ''}>sibling of</option>
+          <option value="spouse" ${member.newProfileRelation === 'spouse' ? 'selected' : ''}>spouse of</option>
+          <option value="father" ${member.newProfileRelation === 'father' ? 'selected' : ''}>father of</option>
+          <option value="mother" ${member.newProfileRelation === 'mother' ? 'selected' : ''}>mother of</option>
+        </select>
+        <select class="parent-select" data-member-id="${member.id}" ${member.locked ? 'disabled' : ''}>
+          <option value="">-- Select profile --</option>
+          ${this.getParentOptions(member)}
+        </select>
+      </div>
+    `;
   }
 
   getMatchOptions(member) {
-    let options = '<option value="">-- Select --</option>';
+    let options = '<option value="">-- Select match --</option>';
     options += '<option value="__NEW__"' + (member.matchStatus === 'new' ? ' selected' : '') + '>+ Create New Profile</option>';
     
     // Add possible matches with full info
@@ -149,26 +160,31 @@ class MemberListManager {
   }
 
   formatYears(birthYear, deathYear) {
-    if (!birthYear && !deathYear) return '';
-    const b = birthYear || '?';
-    const d = deathYear || '';
-    return d ? `(${b}-${d})` : `(${b}-)`;
+    const b = birthYear && birthYear !== '0000' ? birthYear : '';
+    const d = deathYear && deathYear !== '0000' ? deathYear : '';
+    
+    if (!b && !d) return '';
+    if (b && d) return `(${b}-${d})`;
+    if (b) return `(${b}-)`;
+    if (d) return `(-${d})`;
+    return '';
   }
 
   getParentOptions(member) {
     let options = '';
     
+    // Add locked profiles first
     this.lockedProfiles.forEach(profile => {
       const selected = member.newProfileParent === profile.id ? 'selected' : '';
       options += `<option value="${profile.id}" ${selected}>${profile.id}</option>`;
     });
     
-    // Also add all family members as potential parents
+    // Add all family members
     this.allFamily.forEach(fm => {
       if (!this.lockedProfiles.some(p => p.id === fm.wikitreeId)) {
         const selected = member.newProfileParent === fm.wikitreeId ? 'selected' : '';
-        const label = `${fm.wikitreeId}`;
-        options += `<option value="${fm.wikitreeId}" ${selected}>${label}</option>`;
+        const name = `${fm.firstName} ${fm.lastName}`.trim();
+        options += `<option value="${fm.wikitreeId}" ${selected}>${fm.wikitreeId} - ${name}</option>`;
       }
     });
     

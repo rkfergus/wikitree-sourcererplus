@@ -81,65 +81,100 @@ export class WikiTreeAPI {
       const seenIds = new Set();
       const requestedIds = new Set(wikitreeIds);
       
+      // First pass: identify relationships
+      const parentOf = new Map(); // child -> [parents]
+      const childOf = new Map();  // parent -> [children]
+      
       for (const [personKey, person] of Object.entries(data[0].people)) {
         if (!person || !person.Name) continue;
+        
+        if (person.Father) {
+          if (!parentOf.has(person.Name)) parentOf.set(person.Name, []);
+          parentOf.get(person.Name).push(person.Father);
+          
+          if (!childOf.has(person.Father)) childOf.set(person.Father, []);
+          childOf.get(person.Father).push(person.Name);
+        }
+        
+        if (person.Mother) {
+          if (!parentOf.has(person.Name)) parentOf.set(person.Name, []);
+          parentOf.get(person.Name).push(person.Mother);
+          
+          if (!childOf.has(person.Mother)) childOf.set(person.Mother, []);
+          childOf.get(person.Mother).push(person.Name);
+        }
+      }
+      
+      // Second pass: build family list with correct relationships
+      for (const [personKey, person] of Object.entries(data[0].people)) {
+        if (!person || !person.Name) continue;
+        if (seenIds.has(person.Name)) continue;
         
         let relation = 'Related';
         
         if (requestedIds.has(person.Name)) {
           relation = 'Self';
         } else {
-          // Determine relationship
+          // Check relationship to each requested profile
           for (const requestedId of wikitreeIds) {
-            const requestedPerson = data[0].people[requestedId];
-            if (!requestedPerson) continue;
+            // Is this person a parent of requested?
+            const requestedParents = parentOf.get(requestedId) || [];
+            if (requestedParents.includes(person.Name)) {
+              // Determine father or mother
+              const requestedPerson = data[0].people[requestedId];
+              if (requestedPerson?.Father === person.Name) {
+                relation = 'Father';
+              } else if (requestedPerson?.Mother === person.Name) {
+                relation = 'Mother';
+              } else {
+                relation = 'Parent';
+              }
+              break;
+            }
             
-            if (person.Name === requestedPerson.Father) {
-              relation = 'Father';
-              break;
-            }
-            if (person.Name === requestedPerson.Mother) {
-              relation = 'Mother';
-              break;
-            }
-            if (requestedPerson.Name === person.Father || requestedPerson.Name === person.Mother) {
+            // Is this person a child of requested?
+            const requestedChildren = childOf.get(requestedId) || [];
+            if (requestedChildren.includes(person.Name)) {
               relation = 'Child';
               break;
             }
-            if ((person.Father && person.Father === requestedPerson.Father) ||
-                (person.Mother && person.Mother === requestedPerson.Mother)) {
-              if (!requestedIds.has(person.Name)) {
-                relation = 'Sibling';
-                break;
-              }
+            
+            // Is this person a sibling of requested?
+            const personParents = parentOf.get(person.Name) || [];
+            const reqParents = parentOf.get(requestedId) || [];
+            const sharedParent = personParents.some(p => reqParents.includes(p));
+            if (sharedParent && !requestedIds.has(person.Name)) {
+              relation = 'Sibling';
+              break;
             }
-          }
-          
-          if (relation === 'Related') {
-            // Likely a spouse
-            relation = 'Spouse';
+            
+            // Spouse detection: shares children with requested
+            const personChildren = childOf.get(person.Name) || [];
+            const reqChildren = childOf.get(requestedId) || [];
+            const sharedChild = personChildren.some(c => reqChildren.includes(c));
+            if (sharedChild && relation === 'Related') {
+              relation = 'Spouse';
+              break;
+            }
           }
         }
         
-        if (!seenIds.has(person.Name)) {
-          seenIds.add(person.Name);
-          
-          // Parse birth/death years
-          const birthYear = person.BirthDate ? person.BirthDate.substring(0, 4) : '';
-          const deathYear = person.DeathDate ? person.DeathDate.substring(0, 4) : '';
-          
-          allFamily.push({
-            wikitreeId: person.Name,
-            numericId: person.Id,
-            relation: relation,
-            firstName: person.FirstName || '',
-            lastName: person.LastNameAtBirth || person.LastNameCurrent || '',
-            birthDate: person.BirthDate || '',
-            deathDate: person.DeathDate || '',
-            birthYear: birthYear,
-            deathYear: deathYear
-          });
-        }
+        seenIds.add(person.Name);
+        
+        const birthYear = person.BirthDate ? person.BirthDate.substring(0, 4) : '';
+        const deathYear = person.DeathDate ? person.DeathDate.substring(0, 4) : '';
+        
+        allFamily.push({
+          wikitreeId: person.Name,
+          numericId: person.Id,
+          relation: relation,
+          firstName: person.FirstName || '',
+          lastName: person.LastNameAtBirth || person.LastNameCurrent || '',
+          birthDate: person.BirthDate || '',
+          deathDate: person.DeathDate || '',
+          birthYear: birthYear !== '0000' ? birthYear : '',
+          deathYear: deathYear !== '0000' ? deathYear : ''
+        });
       }
       
       console.log('Total family members found:', allFamily.length);
