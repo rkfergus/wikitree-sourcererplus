@@ -1,15 +1,13 @@
-
 {
   "manifest_version": 3,
   "name": "WikiTree Bulk Sourcer",
-  "version": "1.0.2.1",
+  "version": "1.0.0",
   "description": "Bulk add source citations to WikiTree profiles",
   "permissions": [
     "activeTab",
     "storage",
     "scripting",
-    "tabs",
-    "management"
+    "tabs"
   ],
   "host_permissions": [
     "https://www.wikitree.com/*",
@@ -24,21 +22,5 @@
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
-<<<<<<< HEAD
-=======
-  },
-  "content_scripts": [
-    {
-      "matches": ["https://www.familysearch.org/*"],
-      "js": ["content/familysearch-extractor.js"]
-    },
-    {
-      "matches": ["https://www.ancestry.com/*", "https://www.ancestry.co.uk/*"],
-      "js": ["content/ancestry-extractor.js"]
-    }
-  ],
-  "externally_connectable": {
-    "ids": ["*"]
->>>>>>> origin/master
   }
 }
