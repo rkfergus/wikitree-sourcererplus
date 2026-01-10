@@ -17,6 +17,8 @@ class BulkSourcerController {
   }
 
   async handleMessage(message, sender) {
+    console.log('Received message:', message.action, sender);
+    
     switch (message.action) {
       case 'extractHousehold':
         // Get the active tab since sender.tab is undefined from popup
@@ -75,7 +77,7 @@ class BulkSourcerController {
   }
 
   async startBulkSession(data) {
-    const { sourceUrl, sourceType, householdMembers, citation } = data;
+    const { sourceUrl, sourceType, householdMembers, citation, censusYear } = data;
     
     this.currentSession = {
       id: Date.now(),
@@ -87,10 +89,12 @@ class BulkSourcerController {
         id: member.id || `member-${index}`,
         wikitreeId: null,
         matchStatus: 'pending',
+        matchStatus: 'pending',
         matchConfidence: 0,
         citationApplied: false
       })),
       changeNote: this.generateChangeNote(sourceType, data),
+      status: 'matching'
       status: 'matching'
     };
 
@@ -100,7 +104,32 @@ class BulkSourcerController {
     return { session: this.currentSession };
   }
 
+  buildFallbackCitation(url, sourceType, year) {
+    // Fallback citation builder if WikiTree Sourcer isn't available
+    const date = new Date().toLocaleDateString('en-US', { 
+      year: 'numeric', 
+      month: 'long', 
+      day: 'numeric' 
+    });
+    
+    const siteName = url.includes('familysearch') ? 'FamilySearch' : 
+                     url.includes('ancestry') ? 'Ancestry.com' : 'Unknown Source';
+    
+    const typeLabels = {
+      census: `${year || ''} Census`,
+      birth: 'Birth Record',
+      death: 'Death Record',
+      marriage: 'Marriage Record',
+      unknown: 'Historical Record'
+    };
+    
+    const recordType = typeLabels[sourceType] || typeLabels.unknown;
+    
+    return `* '''${recordType}''': ${siteName}, [${url} ${recordType}]. Accessed ${date}.`;
+  }
+
   async autoMatchProfiles() {
+    // Simplified matching for testing
     for (const member of this.currentSession.members) {
       try {
         const matches = await this.searchWikiTreeProfile(member);
@@ -221,6 +250,8 @@ class BulkSourcerController {
     return maxLen > 0 ? 1 - (matrix[s1.length][s2.length] / maxLen) : 1;
   }
 
+=======
+>>>>>>> origin/master
   generateChangeNote(sourceType, data) {
     const year = data.censusYear || '';
     const templates = {
@@ -369,6 +400,8 @@ class BulkSourcerController {
     });
   }
 
+=======
+>>>>>>> origin/master
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
