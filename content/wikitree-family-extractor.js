@@ -55,7 +55,7 @@
         if (!member.relation) {
           const relationCell = row.querySelector('td:first-child');
           if (relationCell) {
-            member.relation = relation Cell.textContent.trim();
+            member.relation = relationCell.textContent.trim();
           }
         }
 
