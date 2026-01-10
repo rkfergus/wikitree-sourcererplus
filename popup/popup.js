@@ -31,7 +31,8 @@ class PopupController {
     window.memberListCallbacks = {
       onSetMatch: (memberId, wikitreeId, numericId) => this.setMemberMatch(memberId, wikitreeId, numericId),
       onSetAsNew: (memberId) => this.setMemberAsNew(memberId),
-      onSetNewParent: (memberId, parentId, relation) => this.setNewParent(memberId, parentId, relation),
+      onSetRelation: (memberId, relation) => this.setNewRelation(memberId, relation),
+      onSetParent: (memberId, parentId) => this.setNewParent(memberId, parentId),
       onToggleLock: (memberId) => this.toggleLock(memberId)
     };
   }
@@ -98,6 +99,7 @@ class PopupController {
     document.getElementById('extractionResult').innerHTML = '';
     document.getElementById('resultsSection').innerHTML = '';
     document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('citationWarning').style.display = 'none';
   }
 
   async extractHousehold() {
@@ -122,20 +124,38 @@ class PopupController {
       if (data.error) throw new Error(data.error);
       if (!data.householdMembers?.length) throw new Error('No household members found');
       
-      // Get citation from WikiTree Sourcer
-      const citationResponse = await chrome.runtime.sendMessage({ action: 'getCitationFromSourcer' });
-      if (citationResponse?.citation) {
-        data.citation = citationResponse.citation;
-      } else {
-        // Fallback to basic citation
-        const source = tab.url.includes('familysearch') ? 'FamilySearch' : 'Ancestry';
-        const title = data.recordTitle || `${data.censusYear || ''} ${data.sourceType || 'Record'}`.trim();
-        data.citation = `* '''${title}''': ${source}, [${tab.url} ${title}]. Accessed ${new Date().toLocaleDateString()}.`;
+      // Get citations from WikiTree Sourcer (one per person)
+      const citationResponse = await chrome.runtime.sendMessage({ action: 'getCitationsFromSourcer' });
+      
+      let citations = {};
+      let hasCitations = false;
+      
+      if (citationResponse?.citations && Object.keys(citationResponse.citations).length > 0) {
+        citations = citationResponse.citations;
+        hasCitations = true;
+      } else if (!citationResponse?.error) {
+        // Try to map by index
+        const citationArray = Object.values(citationResponse?.citations || {});
+        data.householdMembers.forEach((member, idx) => {
+          if (citationArray[idx]) {
+            citations[idx] = citationArray[idx];
+            hasCitations = true;
+          }
+        });
       }
+      
+      // Convert to array for the session
+      const citationArray = data.householdMembers.map((member, idx) => {
+        return citations[member.name] || citations[idx] || null;
+      });
 
       const response = await chrome.runtime.sendMessage({
         action: 'startBulkSession',
-        data: { ...data, sourceUrl: tab.url }
+        data: { 
+          ...data, 
+          sourceUrl: tab.url,
+          citations: citationArray
+        }
       });
 
       if (response.error) throw new Error(response.error);
@@ -147,16 +167,24 @@ class PopupController {
       this.updateUI();
       
       const familyCount = this.session.allFamilyMembers?.length || 0;
-      const msg = citationResponse?.citation 
-        ? 'Using WikiTree Sourcer citation' 
-        : 'Using basic citation (run WikiTree Sourcer for better citation)';
+      const citationCount = this.members.filter(m => m.citation).length;
       
-      document.getElementById('extractionResult').innerHTML = `
-        <div class="success-box">
-          Extracted ${data.householdMembers.length} members. ${familyCount > 0 ? `Found ${familyCount} family members.` : ''}
-          <br><small>${msg}</small>
-        </div>
-      `;
+      let resultHtml = `<div class="success-box">
+        Extracted ${data.householdMembers.length} members.
+        ${familyCount > 0 ? ` Found ${familyCount} family members.` : ''}
+      </div>`;
+      
+      if (!hasCitations) {
+        resultHtml += `<div class="warning-box">
+          No citations found from WikiTree Sourcer. Please click WikiTree Sourcer button first to build individual citations.
+        </div>`;
+      } else if (citationCount < this.members.length) {
+        resultHtml += `<div class="warning-box">
+          Only ${citationCount} of ${this.members.length} members have citations.
+        </div>`;
+      }
+      
+      document.getElementById('extractionResult').innerHTML = resultHtml;
       
       document.getElementById('step1Number').classList.add('complete');
       document.getElementById('step1Status').textContent = '✓';
@@ -176,12 +204,14 @@ class PopupController {
     if (!this.session) {
       this.memberList.render([], null);
       document.getElementById('matchInfo').style.display = 'none';
+      document.getElementById('citationWarning').style.display = 'none';
       return;
     }
 
     document.getElementById('changeNote').value = this.session.changeNote || '';
     
     const familyCount = this.session.allFamilyMembers?.length || 0;
+    const citationCount = this.members.filter(m => m.citation).length;
     
     if (familyCount > 0) {
       document.getElementById('matchInfo').style.display = 'block';
@@ -193,6 +223,21 @@ class PopupController {
       document.getElementById('matchInfo').innerHTML = `
         No WikiTree profile detected. Enter IDs, lock them, and Recalculate.
       `;
+    }
+    
+    // Show citation warning if some members don't have citations
+    if (citationCount < this.members.length && citationCount > 0) {
+      document.getElementById('citationWarning').style.display = 'block';
+      document.getElementById('citationWarning').innerHTML = `
+        ${this.members.length - citationCount} members without citations. Re-run WikiTree Sourcer for each person.
+      `;
+    } else if (citationCount === 0) {
+      document.getElementById('citationWarning').style.display = 'block';
+      document.getElementById('citationWarning').innerHTML = `
+        No citations found. Click WikiTree Sourcer for each person before applying.
+      `;
+    } else {
+      document.getElementById('citationWarning').style.display = 'none';
     }
     
     this.memberList.render(this.members, this.session);
@@ -209,7 +254,7 @@ class PopupController {
     if (wikitreeId) {
       member.matchStatus = 'manual';
     } else {
-      member.matchStatus = 'unmatched';
+      member.matchStatus = 'unmat ched';
     }
     
     this.memberList.render(this.members, this.session);
@@ -225,18 +270,39 @@ class PopupController {
     member.wikitreeId = null;
     member.numericId = null;
     
+    // Set default relation based on household relationship
+    const rel = member.relationship?.toLowerCase() || '';
+    if (rel.includes('wife') || rel.includes('husband')) {
+      member.newProfileRelation = 'spouse';
+    } else if (rel.includes('father')) {
+      member.newProfileRelation = 'father';
+    } else if (rel.includes('mother')) {
+      member.newProfileRelation = 'mother';
+    } else if (rel.includes('brother') || rel.includes('sister')) {
+      member.newProfileRelation = 'sibling';
+    } else {
+      member.newProfileRelation = 'child';
+    }
+    
     this.memberList.render(this.members, this.session);
     this.updateStepStatus();
     this.saveToStorage();
   }
 
-  setNewParent(memberId, parentId, relation) {
+  setNewRelation(memberId, relation) {
+    const member = this.members.find(m => m.id === memberId);
+    if (!member || member.locked) return;
+    
+    member.newProfileRelation = relation;
+    this.saveToStorage();
+  }
+
+  setNewParent(memberId, parentId) {
     const member = this.members.find(m => m.id === memberId);
     if (!member || member.locked) return;
     
     member.newProfileParent = parentId;
-    member.newProfileRelation = relation;
-    
+    this.memberList.render(this.members, this.session);
     this.saveToStorage();
   }
 
@@ -246,7 +312,12 @@ class PopupController {
     
     // Can only lock if has wikitreeId or is marked as new with parent
     if (!member.locked) {
-      if (!member.wikitreeId && !(member.matchStatus === 'new' && member.newProfileParent)) {
+      if (member.matchStatus === 'new') {
+        if (!member.newProfileParent) {
+          alert('Select a parent profile before locking a new profile.');
+          return;
+        }
+      } else if (!member.wikitreeId) {
         return;
       }
     }
@@ -288,10 +359,12 @@ class PopupController {
       if (response.session) {
         this.session = response.session;
         // Merge - keep locked members' choices, update unlocked
-        response.session.members.forEach(newMember => {
-          const idx = this.members.findIndex(m => m.id === newMember.id);
-          if (idx >= 0) {
-            const existing = this.members[idx];
+        response.session.members.forEach((newMember, idx) => {
+          const existing = this.members.find(m => m.id === newMember.id);
+          if (existing) {
+            // Preserve citation
+            newMember.citation = existing.citation;
+            
             if (existing.locked) {
               newMember.wikitreeId = existing.wikitreeId;
               newMember.numericId = existing.numericId;
@@ -300,8 +373,8 @@ class PopupController {
               newMember.newProfileRelation = existing.newProfileRelation;
               newMember.locked = true;
             }
-            this.members[idx] = newMember;
           }
+          this.members[idx] = newMember;
         });
         await this.saveToStorage();
         this.updateUI();
@@ -318,7 +391,7 @@ class PopupController {
   }
 
   updateStepStatus() {
-    const locked =    this.members.filter(m => m.locked).length;
+    const locked = this.members.filter(m => m.locked).length;
     const toUpdate = this.members.filter(m => m.locked && m.wikitreeId && m.matchStatus !== 'new').length;
     const toCreate = this.members.filter(m => m.locked && m.matchStatus === 'new').length;
     
@@ -337,6 +410,14 @@ class PopupController {
     
     const toUpdate = locked.filter(m => m.wikitreeId && m.matchStatus !== 'new');
     const toCreate = locked.filter(m => m.matchStatus === 'new');
+    
+    // Check for missing citations
+    const missingCitations = locked.filter(m => !m.citation);
+    if (missingCitations.length > 0) {
+      if (!confirm(`${missingCitations.length} profiles don't have citations. Continue anyway?`)) {
+        return;
+      }
+    }
     
     if (toCreate.some(m => !m.newProfileParent)) {
       alert('Select parent for all new profiles before applying.');
@@ -379,8 +460,7 @@ class PopupController {
       const response = await chrome.runtime.sendMessage({ 
         action: 'applyAllCitations',
         members: locked,
-        changeNote: changeNote,
-        citation: this.session.citation
+        changeNote: changeNote
       });
       
       chrome.runtime.onMessage.removeListener(progressListener);

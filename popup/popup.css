@@ -5,9 +5,9 @@
 }
 
 body {
-  width: 540px;
+  width: 560px;
   min-height: 350px;
-  max-height: 550px;
+  max-height: 580px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 12px;
   background: #f5f5f5;
@@ -21,29 +21,39 @@ body {
   border-bottom: 1px solid #e0e0e0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
 }
 
 h1 {
   font-size: 14px;
   color: #2e7d32;
   margin: 0;
+  flex: 1;
+  white-space: nowrap;
 }
 
 .header-btn {
-  padding: 3px 8px;
-  font-size: 10px;
-  background: #f5f5f5;
-  border: 1px solid #ccc;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  border: none;
   border-radius: 3px;
   cursor: pointer;
-  color: #666;
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
 }
 
 .header-btn:hover {
-  background: #e8e8e8;
+  background: #f0f0f0;
+}
+
+.header-btn svg {
+  width: 14px;
+  height: 14px;
+  color: #666;
 }
 
 .content {
@@ -128,7 +138,7 @@ h1 {
 }
 
 .member-info {
-  width: 110px;
+  width: 100px;
   flex-shrink: 0;
 }
 
@@ -153,6 +163,7 @@ h1 {
   align-items: center;
   gap: 3px;
   flex: 1;
+  min-width: 0;
 }
 
 .status-badge {
@@ -172,7 +183,7 @@ h1 {
 select.match-select {
   flex: 1;
   min-width: 0;
-  max-width: 140px;
+  max-width: 180px;
   padding: 2px 3px;
   font-size: 10px;
   border: 1px solid #ccc;
@@ -180,7 +191,17 @@ select.match-select {
   background: white;
 }
 
-select.new-parent-select {
+select.relation-select {
+  width: 70px;
+  flex-shrink: 0;
+  padding: 2px 3px;
+  font-size: 10px;
+  border: 1px solid #2196f3;
+  border-radius: 2px;
+  background: #e3f2fd;
+}
+
+select.parent-select {
   flex: 1;
   min-width: 0;
   max-width: 100px;
@@ -197,6 +218,7 @@ input.wikitree-id-input {
   border: 1px solid #ccc;
   border-radius: 2px;
   font-size: 10px;
+  flex-shrink: 0;
 }
 
 input.wikitree-id-input:focus {
@@ -236,6 +258,23 @@ input.wikitree-id-input:focus {
 .btn-lock .lock-open { display: block; color: #999; }
 .btn-lock.locked .lock-closed { display: block; color: #2e7d32; }
 .btn-lock.locked .lock-open { display: none; }
+
+.citation-status {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.citation-status.has-citation {
+  background: #e8f5e9;
+  color: #2e7d32;
+}
+
+.citation-status.no-citation {
+  background: #ffebee;
+  color: #c62828;
+}
 
 button {
   background: #2e7d32;
@@ -314,6 +353,16 @@ button.secondary:hover:not(:disabled) {
   margin: 4px 0;
   font-size: 10px;
   color: #1565c0;
+}
+
+.warning-box {
+  background: #fff3e0;
+  border: 1px solid #ffcc80;
+  border-radius: 3px;
+  padding: 4px 6px;
+  margin: 4px 0;
+  font-size: 10px;
+  color: #e65100;
 }
 
 .error-box {

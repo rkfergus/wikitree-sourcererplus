@@ -25,8 +25,8 @@ class BulkSourcerController {
       case 'extractHousehold':
         return this.extractHousehold();
         
-      case 'getCitationFromSourcer':
-        return this.getCitationFromSourcer();
+      case 'getCitationsFromSourcer':
+        return this.getCitationsFromSourcer();
       
       case 'startBulkSession':
         return this.startBulkSession(message.data);
@@ -35,7 +35,7 @@ class BulkSourcerController {
         return this.recalculateMatches(message.members);
       
       case 'applyAllCitations':
-        return this.applyAllCitations(message.members, message.changeNote, message.citation);
+        return this.applyAllCitations(message.members, message.changeNote);
       
       case 'getSessionState':
         return { session: this.currentSession };
@@ -70,20 +70,18 @@ class BulkSourcerController {
     return result?.result;
   }
 
-  async getCitationFromSourcer() {
+  async getCitationsFromSourcer() {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!activeTab) throw new Error('No active tab');
     
-    // Inject bridge script
     await chrome.scripting.executeScript({
       target: { tabId: activeTab.id },
       files: ['content/wikitree-sourcer-bridge.js']
     });
     
-    // Try to get citation from WikiTree Sourcer
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: activeTab.id },
-      func: () => window.getWikiTreeSourcerCitation?.()
+      func: () => window.getWikiTreeSourcerCitations?.()
     });
     
     return result?.result;
@@ -126,26 +124,27 @@ class BulkSourcerController {
   }
 
   async startBulkSession(data) {
-    const { sourceUrl, householdMembers, citation, recordTitle, changeNote } = data;
+    const { sourceUrl, householdMembers, citations, recordTitle, changeNote } = data;
     
     const familyData = await this.detectBestWikiTreeProfile(householdMembers);
     
     this.currentSession = {
       id: Date.now(),
       sourceUrl,
-      citation,
       recordTitle,
       changeNote: changeNote || recordTitle || 'Added source',
       members: householdMembers.map((member, index) => ({
         ...member,
         id: member.id || `member-${index}`,
+        citation: citations?.[index] || citations?.[member.name] || null,
         wikitreeId: null,
         numericId: null,
         matchStatus: 'unmatched',
         matchConfidence: 0,
         locked: false,
         possibleMatches: [],
-        newProfileParent: null
+        newProfileParent: null,
+        newProfileRelation: null
       })),
       baseProfile: familyData?.currentProfile || null,
       allFamilyMembers: familyData?.familyMembers || []
@@ -182,7 +181,6 @@ class BulkSourcerController {
     const familyMembers = this.currentSession.allFamilyMembers || [];
     
     for (const member of this.currentSession.members) {
-      // Always rebuild possible matches
       const possibleMatches = [];
       
       for (const familyMember of familyMembers) {
@@ -191,10 +189,13 @@ class BulkSourcerController {
           possibleMatches.push({
             id: familyMember.wikitreeId,
             numericId: familyMember.numericId,
+            firstName: familyMember.firstName,
+            lastName: familyMember.lastName,
             displayName: `${familyMember.firstName} ${familyMember.lastName}`.trim(),
             confidence: score,
             relation: familyMember.relation,
-            birthDate: familyMember.birthDate
+            birthYear: familyMember.birthYear,
+            deathYear: familyMember.deathYear
           });
         }
       }
@@ -205,8 +206,8 @@ class BulkSourcerController {
       // Skip status update for locked members
       if (member.locked) continue;
       
-      // Update status based on matches
-      if (possibleMatches.length > 0 && possibleMatches[0].confidence > 0.8) {
+      // Auto-select top match if confidence > 70%
+      if (possibleMatches.length > 0 && possibleMatches[0].confidence > 0.7) {
         member.wikitreeId = possibleMatches[0].id;
         member.numericId = possibleMatches[0].numericId;
         member.matchStatus = 'auto';
@@ -219,7 +220,7 @@ class BulkSourcerController {
     }
   }
 
-  async applyAllCitations(members, changeNote, citation) {
+  async applyAllCitations(members, changeNote) {
     const results = [];
     
     const toUpdate = members.filter(m => m.locked && m.wikitreeId && m.matchStatus !== 'new');
@@ -227,7 +228,7 @@ class BulkSourcerController {
 
     // Open edit tabs
     for (const member of toUpdate) {
-      const result = await this.openEditTab(member, changeNote, citation);
+      const result = await this.openEditTab(member, changeNote);
       results.push(result);
       
       chrome.runtime.sendMessage({ 
@@ -242,7 +243,7 @@ class BulkSourcerController {
 
     // Open new profile forms
     for (const member of toCreate) {
-      const result = await this.openCreateProfileForm(member);
+      const result = await this.openCreateProfileForm(member, changeNote);
       results.push(result);
       
       chrome.runtime.sendMessage({ 
@@ -258,7 +259,7 @@ class BulkSourcerController {
     return { results };
   }
 
-  async openEditTab(member, changeNote, citation) {
+  async openEditTab(member, changeNote) {
     try {
       const numericId = await this.api.getNumericId(member.wikitreeId, member.numericId);
       const editUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=${numericId}`;
@@ -267,6 +268,8 @@ class BulkSourcerController {
       
       await this.waitForTabLoad(tab.id);
       await new Promise(r => setTimeout(r, 500));
+      
+      const citation = member.citation || `* Source citation not available for ${member.name}`;
       
       const [result] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
@@ -309,7 +312,7 @@ class BulkSourcerController {
     }
   }
 
-  async openCreateProfileForm(member) {
+  async openCreateProfileForm(member, changeNote) {
     try {
       let createUrl;
       
@@ -318,15 +321,90 @@ class BulkSourcerController {
         const rel = member.newProfileRelation || 'child';
         createUrl = `https://www.wikitree.com/index.php?title=Special:EditFamily&u=${parentNumericId}&who=${rel}`;
       } else {
-        // Fallback to standalone creation
-        const params = new URLSearchParams();
-        if (member.firstName) params.set('FirstName', member.firstName);
-        if (member.lastName) params.set('LastNameAtBirth', member.lastName);
-        if (member.birthYear) params.set('BirthDate', String(member.birthYear));
-        createUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=0&${params}`;
+        createUrl = `https://www.wikitree.com/index.php?title=Special:EditPerson&u=0`;
       }
       
-      await chrome.tabs.create({ url: createUrl, active: true });
+      const tab = await chrome.tabs.create({ url: createUrl, active: true });
+      
+      await this.waitForTabLoad(tab.id);
+      await new Promise(r => setTimeout(r, 1000));
+      
+      // Fill in the form
+      const citation = member.citation || `* Source citation not available for ${member.name}`;
+      
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: (memberData, citationText) => {
+          // Fill basic data section
+          const firstName = document.querySelector('input[name="mFirstName"], input[name="FirstName"]');
+          const middleName = document.querySelector('input[name="mMiddleName"], input[name="MiddleName"]');
+          const lastName = document.querySelector('input[name="mLastNameAtBirth"], input[name="LastNameAtBirth"]');
+          const birthDate = document.querySelector('input[name="mBirthDate"], input[name="BirthDate"]');
+          const birthLocation = document.querySelector('input[name="mBirthLocation"], input[name="BirthLocation"]');
+          const deathDate = document.querySelector('input[name="mDeathDate"], input[name="DeathDate"]');
+          const deathLocation = document.querySelector('input[name="mDeathLocation"], input[name="DeathLocation"]');
+          const gender = document.querySelector('select[name="mGender"], select[name="Gender"]');
+          
+          if (firstName && memberData.firstName) {
+            firstName.value = memberData.firstName;
+            firstName.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          if (middleName && memberData.middleName) {
+            middleName.value = memberData.middleName;
+            middleName.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          if (lastName && memberData.lastName) {
+            lastName.value = memberData.lastName;
+            lastName.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          if (birthDate && memberData.birthYear) {
+            birthDate.value = memberData.birthYear.toString();
+            birthDate.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          if (birthLocation && memberData.birthPlace) {
+            birthLocation.value = memberData.birthPlace;
+            birthLocation.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          if (gender && memberData.gender) {
+            const g = memberData.gender.toLowerCase();
+            if (g === 'm' || g === 'male') {
+              gender.value = 'Male';
+            } else if (g === 'f' || g === 'female') {
+              gender.value = 'Female';
+            }
+            gender.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          // Add citation to sources
+          const bioTextarea = document.querySelector('textarea[name="wpTextbox1"]');
+          if (bioTextarea) {
+            let bioText = bioTextarea.value || '';
+            
+            if (!bioText.includes('== Sources ==')) {
+              bioText += '\n\n== Sources ==\n';
+            }
+            
+            const sourcesMatch = bioText.match(/== ?Sources? ?==/i);
+            if (sourcesMatch) {
+              const insertPos = sourcesMatch.index + sourcesMatch[0].length;
+              bioText = bioText.slice(0, insertPos) + '\n' + citationText + bioText.slice(insertPos);
+            } else {
+              bioText += citationText;
+            }
+            
+            bioTextarea.value = bioText;
+            bioTextarea.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          
+          return { success: true };
+        },
+        args: [member, citation]
+      });
       
       return { 
         success: true, 
