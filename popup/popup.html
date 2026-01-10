@@ -10,11 +10,11 @@
     }
     
     body {
-      width: 520px;
+      width: 540px;
       min-height: 400px;
       max-height: 600px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      font-size: 14px;
+      font-size: 13px;
       background: #f5f5f5;
       display: flex;
       flex-direction: column;
@@ -22,41 +22,58 @@
     
     .header {
       background: white;
-      padding: 12px 16px;
+      padding: 10px 14px;
       border-bottom: 1px solid #e0e0e0;
       box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
     
     h1 {
-      font-size: 18px;
+      font-size: 16px;
       color: #2e7d32;
       margin: 0;
+      flex: 1;
+    }
+    
+    .header-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+      background: #f5f5f5;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    
+    .header-btn:hover {
+      background: #e8e8e8;
     }
     
     .content {
       flex: 1;
       overflow-y: auto;
-      padding: 12px;
+      padding: 10px;
     }
     
     .step {
       background: white;
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 10px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
     }
     
     .step-header {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     
     .step-number {
-      width: 22px;
-      height: 22px;
+      width: 20px;
+      height: 20px;
       background: #2e7d32;
       color: white;
       border-radius: 50%;
@@ -64,7 +81,7 @@
       align-items: center;
       justify-content: center;
       font-weight: bold;
-      font-size: 12px;
+      font-size: 11px;
       flex-shrink: 0;
     }
     
@@ -75,6 +92,7 @@
     .step-title {
       font-weight: 600;
       flex: 1;
+      font-size: 13px;
     }
     
     .step-status {
@@ -83,49 +101,41 @@
     }
     
     .member-list {
-      max-height: 220px;
+      max-height: 240px;
       overflow-y: auto;
       border: 1px solid #e0e0e0;
       border-radius: 4px;
-      margin: 8px 0;
+      margin: 6px 0;
     }
     
     .member-item {
       display: flex;
       flex-direction: column;
-      padding: 8px 10px;
-      border-bottom: 1px solid #e8e8e8;
+      padding: 6px 8px;
+      border-bottom: 1px solid #eee;
       background: white;
+      gap: 4px;
     }
     
     .member-item:last-child {
       border-bottom: none;
     }
     
-    .member-item.matched {
-      background: #f1f8e9;
-    }
+    .member-item.auto { background: #f1f8e9; }
+    .member-item.manual { background: #fff3e0; }
+    .member-item.new { background: #e3f2fd; }
+    .member-item.unmatched { background: #fafafa; }
+    .member-item.error { background: #ffebee; }
+    .member-item.success { background: #e8f5e9; }
     
-    .member-item.likely {
-      background: #fff8e1;
-    }
-    
-    .member-item.manual {
-      background: #fff3e0;
-    }
-    
-    .member-item.create_new {
-      background: #e3f2fd;
-    }
-    
-    .member-item.confirmed {
-      border-left: 3px solid #4caf50;
+    .member-item.locked {
+      border-left: 3px solid #2e7d32;
     }
     
     .member-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
     }
     
     .member-info {
@@ -135,25 +145,25 @@
     
     .member-name {
       font-weight: 500;
-      font-size: 13px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      font-size: 12px;
     }
     
     .member-details {
-      font-size: 11px;
+      font-size: 10px;
       color: #666;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    }
+    
+    .member-error {
+      font-size: 10px;
+      color: #c62828;
+      margin-top: 2px;
     }
     
     .member-controls {
       display: flex;
       align-items: center;
-      gap: 6px;
-      margin-top: 6px;
+      gap: 4px;
+      flex-wrap: wrap;
     }
     
     .status-badge {
@@ -165,88 +175,99 @@
       flex-shrink: 0;
     }
     
-    .status-badge.matched { background: #4caf50; color: white; }
-    .status-badge.likely { background: #ffc107; color: #333; }
+    .status-badge.auto { background: #4caf50; color: white; }
     .status-badge.manual { background: #ff9800; color: white; }
-    .status-badge.create_new { background: #2196f3; color: white; }
+    .status-badge.new { background: #2196f3; color: white; }
     .status-badge.unmatched { background: #9e9e9e; color: white; }
+    .status-badge.error { background: #f44336; color: white; }
+    .status-badge.success { background: #4caf50; color: white; }
     
-    .wikitree-id-input {
-      flex: 1;
-      min-width: 80px;
-      max-width: 120px;
-      padding: 4px 6px;
+    select.match-select {
+      padding: 3px 4px;
+      font-size: 10px;
       border: 1px solid #ccc;
-      border-radius: 4px;
-      font-size: 11px;
+      border-radius: 3px;
+      background: white;
+      max-width: 140px;
+      min-width: 100px;
     }
     
-    .wikitree-id-input:focus {
+    input.wikitree-id-input {
+      width: 90px;
+      padding: 3px 5px;
+      border: 1px solid #ccc;
+      border-radius: 3px;
+      font-size: 10px;
+    }
+    
+    input.wikitree-id-input:focus {
       outline: none;
       border-color: #2e7d32;
     }
     
-    .wikitree-id-input.has-value {
+    input.wikitree-id-input.has-value {
       border-color: #4caf50;
       background: #f9fff9;
     }
     
     .btn-small {
-      padding: 4px 8px;
-      font-size: 11px;
-      border: none;
-      border-radius: 4px;
+      padding: 3px 6px;
+      font-size: 10px;
+      border: 1px solid #ccc;
+      border-radius: 3px;
       cursor: pointer;
       white-space: nowrap;
+      background: white;
     }
     
-    .btn-confirm {
-      background: #4caf50;
-      color: white;
+    .btn-small:hover:not(:disabled) {
+      background: #f5f5f5;
     }
     
-    .btn-confirm:hover {
-      background: #43a047;
+    .btn-small:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
     
-    .btn-confirm.confirmed {
-      background: #81c784;
+    .btn-lock {
+      padding: 3px 6px;
+      font-size: 12px;
+      border: 1px solid #ccc;
+      border-radius: 3px;
+      cursor: pointer;
+      background: white;
+      min-width: 24px;
+    }
+    
+    .btn-lock:hover {
+      background: #f5f5f5;
+    }
+    
+    .btn-lock.locked {
+      background: #e8f5e9;
+      border-color: #4caf50;
+      color: #2e7d32;
     }
     
     .btn-new {
+      background: #e3f2fd;
+      border-color: #2196f3;
+      color: #1565c0;
+    }
+    
+    .btn-new.active {
       background: #2196f3;
       color: white;
-    }
-    
-    .btn-new:hover {
-      background: #1e88e5;
-    }
-    
-    .btn-new.confirmed {
-      background: #64b5f6;
-    }
-    
-    .match-dropdown {
-      position: relative;
-    }
-    
-    .match-select {
-      padding: 4px 6px;
-      font-size: 11px;
-      border: 1px solid #ccc;
-      border-radius: 4px;
-      background: white;
-      max-width: 150px;
     }
     
     button {
       background: #2e7d32;
       color: white;
       border: none;
-      padding: 8px 16px;
+      padding: 8px 14px;
       border-radius: 4px;
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12px;
       width: 100%;
     }
     
@@ -267,6 +288,14 @@
       background: #616161;
     }
     
+    button.warning {
+      background: #ff9800;
+    }
+    
+    button.warning:hover:not(:disabled) {
+      background: #f57c00;
+    }
+    
     .button-group {
       display: flex;
       gap: 6px;
@@ -274,21 +303,19 @@
     
     .button-group button {
       flex: 1;
-      padding: 6px 10px;
-      font-size: 12px;
+      padding: 6px 8px;
     }
     
-    .change-note {
+    .change-note-input {
       width: 100%;
       padding: 6px 8px;
       border: 1px solid #ccc;
       border-radius: 4px;
-      margin-top: 6px;
       font-size: 12px;
     }
     
     .progress {
-      margin-top: 10px;
+      margin-top: 8px;
     }
     
     .progress-bar {
@@ -305,14 +332,14 @@
     }
     
     .progress-text {
-      font-size: 11px;
+      font-size: 10px;
       color: #666;
-      margin-top: 4px;
+      margin-top: 3px;
     }
     
     .info-box {
       background: #e3f2fd;
-      border: 1px solid #2196f3;
+      border: 1px solid #90caf9;
       border-radius: 4px;
       padding: 6px 8px;
       margin: 6px 0;
@@ -322,7 +349,7 @@
     
     .error-box {
       background: #ffebee;
-      border: 1px solid #f44336;
+      border: 1px solid #ef9a9a;
       border-radius: 4px;
       padding: 6px 8px;
       margin: 6px 0;
@@ -332,7 +359,7 @@
     
     .success-box {
       background: #e8f5e9;
-      border: 1px solid #4caf50;
+      border: 1px solid #a5d6a7;
       border-radius: 4px;
       padding: 6px 8px;
       margin: 6px 0;
@@ -341,22 +368,29 @@
     }
     
     .hint {
-      font-size: 11px;
+      font-size: 10px;
       color: #666;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
     
     label {
       display: block;
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 500;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
+      color: #555;
+    }
+    
+    .divider {
+      border-top: 1px solid #e0e0e0;
+      margin: 6px 0;
     }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>🌳 WikiTree Bulk Sourcer</h1>
+    <button class="header-btn" id="resetBtn" title="Start over">Reset</button>
   </div>
   
   <div class="content">
@@ -367,7 +401,7 @@
         <div class="step-title">Extract Household</div>
         <div class="step-status" id="step1Status"></div>
       </div>
-      <p class="hint">Navigate to a FamilySearch or Ancestry record, then extract.</p>
+      <p class="hint">Navigate to a FamilySearch or Ancestry record page.</p>
       <button id="extractBtn">Extract Household Members</button>
       <div id="extractionResult"></div>
     </div>
@@ -376,19 +410,19 @@
     <div class="step" id="step2">
       <div class="step-header">
         <div class="step-number" id="step2Number">2</div>
-        <div class="step-title">Match & Confirm Profiles</div>
+        <div class="step-title">Match Profiles</div>
         <div class="step-status" id="step2Status"></div>
       </div>
       <div id="matchInfo" class="info-box" style="display: none;"></div>
-      <p class="hint">Enter WikiTree IDs or mark as new. Confirm each before applying.</p>
+      <p class="hint">Select from dropdown, enter WikiTree ID, or mark as New. Lock (🔒) to confirm.</p>
       <div class="member-list" id="memberList">
-        <div style="padding: 20px; text-align: center; color: #666;">
+        <div style="padding: 16px; text-align: center; color: #888; font-size: 11px;">
           Extract household first
         </div>
       </div>
       <div class="button-group">
         <button id="recalculateBtn" class="secondary">Recalculate</button>
-        <button id="confirmAllBtn">Confirm All</button>
+        <button id="lockAllBtn">Lock All</button>
       </div>
     </div>
     
@@ -400,8 +434,8 @@
         <div class="step-status" id="step3Status"></div>
       </div>
       <label>Change Note:</label>
-      <input type="text" class="change-note" id="changeNote" placeholder="Added source citation">
-      <button id="applyBtn" style="margin-top: 10px;">Apply to Confirmed Profiles</button>
+      <input type="text" class="change-note-input" id="changeNote" placeholder="e.g., 1861 Census - England">
+      <button id="applyBtn" style="margin-top: 8px;">Apply to Locked Profiles</button>
       <div class="progress" id="progressSection" style="display: none;">
         <div class="progress-bar">
           <div class="progress-fill" id="progressFill" style="width: 0%"></div>
