@@ -1,0 +1,11 @@
+Problems:
+
+1. Top matches should be automatically selected. The user will confirm them. 
+2. Drop down list needs to have full names and basic info (birth and death year at least)
+3. Reset button & title formatting is still wrong. The reset button needs to be a favicon and should be no larger than is needed to accommodate the icon.
+4. New profile tabs are opening correctly, but the forms are not filled out. Checkout the section with id 'basicDataSection'. The form should be populated with all of the information available from the source document (usually at least name, birth year, birth location). The source citation also needs to be added. I also forgot 'sibling' is an option. It might be best to break up the person and relationship so the dropdown isn't too unruly. 
+5. The citations are still not unique, or being pulled from the WikiTree Sourcer extension. Below you can see a full citation for the first two people to see what I mean.
+6. The name of the app is "WikiTree Sourcerer+", but you can use "WikiTree Sourcerer Plus" where the plus sign is not allowed.
+
+* '''1931 Census''': "1931 Census of Canada"<br/>Library and Archives Canada; Ottawa, Ontario, Canada; Seventh Census of Canada, 1931; Folder Number: T-27199; Census Place: Kent, New Brunswick, Canada; Page Number: 4<br/>{{Ancestry Sharing|52029547|7b22746f6b656e223a22514c7377496d62376d53416a4f71522f4770424954774333437045426b4f714b4a534b69385455796d574d3d222c22746f6b656e5f76657273696f6e223a225632227d}} - {{Ancestry Record|62640|4499580}} (accessed 9 January 2026)<br/>Maxime Saulnier (48), married, Cultivateur, head of household at 31 Ste Marie, St. Mary, New Brunswick, Canada. Born in New Brunswick.
+* '''1931 Census''': "1931 Census of Canada"<br/>Library and Archives Canada; Ottawa, Ontario, Canada; Seventh Census of Canada, 1931; Folder Number: T-27199; Census Place: Kent, New Brunswick, Canada; Page Number: 4<br/>{{Ancestry Sharing|52029583|7b22746f6b656e223a2250746346447a7867424a686768786971634d7a646f594a654a2b785a5864306d6c656d65436a6671492f593d222c22746f6b656e5f76657273696f6e223a225632227d}} - {{Ancestry Record|62640|4499581}} (accessed 9 January 2026)<br/>Elize Saulnier (38), wife, Metraisse De Logis, in household of Maxime Saulnier (48) in St. Mary, New Brunswick, Canada.
